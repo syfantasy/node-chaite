@@ -719,20 +719,17 @@ export async function handleMessage(event, storageCtx, chatOptions) {
     let isTriggered = false;
     let matchedPreset = null;
     let triggerReason = '';
-    // 4.0 Check Poke Trigger (戳一戳唤醒，仅限戳机器人)
-    if (event.isPoke && isSelfPoke) {
-        const isPokeEnabled = config.chat.enablePoke !== false;
-        if (isPokeEnabled) {
-            isTriggered = true;
-            triggerReason = 'poke_bot';
-            const pokePresetId = event.presetId || config.chat.pokePresetId;
-            if (pokePresetId) {
-                try {
-                    matchedPreset = await storageCtx.presetManager.getInstance(pokePresetId);
-                }
-                catch (err) {
-                    console.warn('[Runner] Failed to load pokePresetId preset:', err.message);
-                }
+    // 4.0 Check Poke Trigger (戳一戳唤醒，仅限 poke 插件授权放行)
+    if (event.isPoke && isSelfPoke && event._pokeAiTriggered) {
+        isTriggered = true;
+        triggerReason = 'poke_bot';
+        const pokePresetId = event.presetId;
+        if (pokePresetId) {
+            try {
+                matchedPreset = await storageCtx.presetManager.getInstance(pokePresetId);
+            }
+            catch (err) {
+                console.warn('[Runner] Failed to load poke preset:', err.message);
             }
         }
     }

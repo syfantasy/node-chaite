@@ -1041,9 +1041,10 @@ export class PluginManager {
         const handled = await this.dispatchCommand(event);
         if (handled)
             return true;
-        // 戳一戳事件：若戳的不是机器人（群友互戳），直接阻断；若戳的是机器人，放行进入核心流水线以 poke_bot 方式唤醒 AI 模型！
+        // 戳一戳事件：完全交由 poke 插件管控（含开关与群/用户黑白名单）；
+        // 仅当插件在 AI 模式下显式标记 _pokeAiTriggered 后，才放行进入核心流水线唤醒 AI 模型
         if (event.isPoke) {
-            if (!event.isSelfPoke) {
+            if (!event.isSelfPoke || !event._pokeAiTriggered) {
                 return false;
             }
             if (this.messagePipelineHandler) {

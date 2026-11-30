@@ -1,12 +1,25 @@
 [
   {
+    "key": "enabled",
+    "label": "启用戳一戳互动",
+    "type": "boolean",
+    "default": true,
+    "description": "总开关：关闭后机器人被戳时不会触发任何 AI 回复或反戳动作"
+  },
+  {
     "key": "mode",
     "label": "回复模式",
     "type": "select",
     "default": "ai",
     "options": [
-      { "label": "AI 大模型智能对话（推荐）", "value": "ai" },
-      { "label": "固定词库随机回复", "value": "fixed" }
+      {
+        "label": "AI 大模型智能对话（推荐）",
+        "value": "ai"
+      },
+      {
+        "label": "固定词库随机回复",
+        "value": "fixed"
+      }
     ],
     "description": "选择戳一戳时的响应模式：AI 大模型智能生成（携带群聊流水与花名册），或固定预置词库"
   },

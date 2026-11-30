@@ -53,8 +53,6 @@ export function startWebServer(config) {
                 debug: false,
                 enableAt: cur.chat.enableAt !== false,
                 atPresetId: cur.chat.atPresetId || '',
-                enablePoke: cur.chat.enablePoke !== false,
-                pokePresetId: cur.chat.pokePresetId || '',
             },
             management: {
                 whiteGroups: (cur.management.whiteGroups || []).map(String),
@@ -127,10 +125,6 @@ export function startWebServer(config) {
                 cur.chat.enableAt = Boolean(newCfg.basic.enableAt);
             if (newCfg.basic.atPresetId !== undefined)
                 cur.chat.atPresetId = newCfg.basic.atPresetId;
-            if (newCfg.basic.enablePoke !== undefined)
-                cur.chat.enablePoke = Boolean(newCfg.basic.enablePoke);
-            if (newCfg.basic.pokePresetId !== undefined)
-                cur.chat.pokePresetId = newCfg.basic.pokePresetId;
         }
         if (newCfg.llm) {
             const cleanedLlm = { ...newCfg.llm };

@@ -1,5 +1,5 @@
 export const name = '戳一戳互动 (poke)'
-export const version = '1.1.0'
+export const version = '1.2.0'
 export const description = '捕获戳一戳事件，当机器人被戳时触发 AI 大模型回复或趣味互动，忽略群友互戳'
 
 const DEFAULT_RESPONSES = [
@@ -20,6 +20,9 @@ export default async function setup(ctx) {
 
   ctx.onPoke(async (event) => {
     const cfg = ctx.config || {}
+    if (cfg.enabled === false) {
+      return true
+    }
     const adapter = ctx.getAdapter?.('onebot') || event.client
     const appConfig = globalThis.chaiteConfig || ctx.getAppConfig?.()
     const selfId = adapter?.getSelfId ? adapter.getSelfId() : appConfig?.onebot?.botUin
@@ -59,6 +62,8 @@ export default async function setup(ctx) {
     // 模式判断：默认为 'ai'（智能大模型响应）
     const mode = cfg.mode || 'ai'
     if (mode === 'ai') {
+      // 显式授权核心流水线处理本次戳一戳（未经过本插件授权的戳一戳不会穿透触发 AI）
+      event._pokeAiTriggered = true
       // 传递指定的预设 ID 给事件
       if (cfg.presetId) {
         event.presetId = cfg.presetId
