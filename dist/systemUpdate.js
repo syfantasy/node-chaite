@@ -281,8 +281,23 @@ export async function runSystemUpdate(hostDir = process.cwd()) {
  * 2. 若无外部守护（如 nohup、终端后台运行），则在退出前主动 spawn 一个 detached 新进程，
  *    确保无需任何外部守护也能自愈并拉起最新版本。
  */
+let restartCleanupHook = null;
+export function registerRestartCleanup(hook) {
+    restartCleanupHook = hook;
+}
 export function restartProcess(hostDir = process.cwd(), delayMs = 1500) {
-    setTimeout(() => {
+    setTimeout(async () => {
+        if (restartCleanupHook) {
+            try {
+                await Promise.race([
+                    Promise.resolve(restartCleanupHook()),
+                    new Promise((resolve) => setTimeout(resolve, 1500)),
+                ]);
+            }
+            catch (e) {
+                console.warn('[System Update] 重启前清理资源失败:', e?.message || e);
+            }
+        }
         console.log('[System Update] 正在执行自动重启流程...');
         const hasSupervisor = Boolean(process.env.pm_id !== undefined ||
             process.env.PM2_HOME ||

@@ -7,7 +7,7 @@ import { oneBotToUserMessage, formatModelResponse } from './onebot/message.js';
 import { groupHistoryBuffer, groupMessageRefStore, parseCqMessageToSegments } from './context/groupHistoryBuffer.js';
 import { mediaRefStore } from './onebot/refStore.js';
 import { pluginManager } from './plugin/index.js';
-import { runSystemUpdate, restartProcess } from './systemUpdate.js';
+import { runSystemUpdate, restartProcess, registerRestartCleanup } from './systemUpdate.js';
 import { Chaite, drivers, ChaiteContext } from './core/index.js';
 async function bootstrapOnce() {
     console.log('==============================================');
@@ -35,6 +35,14 @@ async function bootstrapOnce() {
     await pluginManager.loadAll();
     // 2. Start Web Dashboard
     const { server } = startWebServer(config);
+    registerRestartCleanup(() => new Promise((resolve) => {
+        try {
+            server.close(() => resolve());
+        }
+        catch {
+            resolve();
+        }
+    }));
     // 3. Start periodic history & image maintenance
     const runMaintenanceJob = async () => {
         try {
@@ -56,6 +64,18 @@ async function bootstrapOnce() {
                 const imgCleanRes = await storageCtx.historyStorage.cleanupUnusedImages();
                 if (imgCleanRes.deleted > 0) {
                     console.log(`[Maintenance] Auto-cleanup: unlinked ${imgCleanRes.deleted} unused image(s).`);
+                }
+            }
+            // 回收 SQLite 删除后累积的空闲页（仅当空闲页 >= 512 页 ≈ 2MB 时触发）
+            for (const dbName of ['history', 'operation_logs', 'main']) {
+                try {
+                    const drv = drivers.get(dbName);
+                    if (drv && typeof drv.vacuum === 'function') {
+                        await drv.vacuum({ minFreePages: 512 });
+                    }
+                }
+                catch (vacErr) {
+                    console.warn(`[Maintenance] SQLite vacuum (${dbName}) failed:`, vacErr?.message || vacErr);
                 }
             }
         }
@@ -1220,7 +1240,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                                 const imagesToFetch = recentImageRefs.slice(-maxRecentImages);
                                 for (const ref of imagesToFetch) {
                                     try {
-                                        const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter);
+                                        const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter, { compress: true });
                                         if (resolved?.base64) {
                                             const refMeta = mediaRefStore.get(ref);
                                             let senderNote = '';
@@ -1292,7 +1312,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         if (isVisual && callerQuotedImages.length > 0) {
                             for (const ref of callerQuotedImages) {
                                 try {
-                                    const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter);
+                                    const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter, { compress: true });
                                     if (resolved?.base64) {
                                         visualAttachments.push({
                                             seq: visualAttachments.length + 1,
@@ -1492,7 +1512,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         for (const match of refMatches) {
                             const ref = match[1];
                             try {
-                                const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter);
+                                const resolved = await mediaRefStore.resolveImage(ref, onebotAdapter, { compress: true });
                                 if (resolved && (resolved.base64 || resolved.dataUrl)) {
                                     hMsg.content.push({
                                         type: 'image',

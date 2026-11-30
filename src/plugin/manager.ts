@@ -961,7 +961,7 @@ export class PluginManager {
     }
 
     // 4. 清理影子运行时目录
-    const runtimeShadowDir = path.join(this.cacheDir, 'runtime', id)
+    const runtimeShadowDir = path.join(this.cacheDir, id)
     if (fs.existsSync(runtimeShadowDir)) {
       try {
         fs.rmSync(runtimeShadowDir, { recursive: true, force: true })

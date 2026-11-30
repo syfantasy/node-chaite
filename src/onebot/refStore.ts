@@ -118,6 +118,7 @@ class MediaRefStore {
   private store = new Map<string, RefData>()
   private pinnedRefs = new Map<string, number>()
   private maxItems = 1000
+  private maxCacheBytes = 48 * 1024 * 1024 // 48MB soft cap for in-memory base64 cache
   private ttlMs = 12 * 60 * 60 * 1000 // 12 hours for unpinned fallback
 
   /**
@@ -320,14 +321,14 @@ class MediaRefStore {
   async resolveImage(
     ref: string,
     onebotClient?: any,
-    options?: { raw?: boolean; maxDimension?: number; quality?: number }
+    options?: { raw?: boolean; compress?: boolean; maxDimension?: number; quality?: number }
   ): Promise<{ base64: string; mimeType: string } | null> {
     const item = this.get(ref)
     if (!item || item.type !== 'image') return null
     const imgData = item as ImageRefData & { rawBase64?: string; rawMimeType?: string }
 
     const isCustomResize = Boolean(options?.maxDimension)
-    const isRaw = Boolean(options?.raw) && !isCustomResize
+    const isRaw = options?.compress ? false : (options?.raw ?? true) && !isCustomResize
 
     // Return cached base64 directly
     if (isRaw && imgData.rawBase64 && imgData.rawMimeType) {
@@ -366,6 +367,9 @@ class MediaRefStore {
             if (res) {
               rawBuffer = res.buffer
               detectedMime = res.mime
+              if (typeof fetchedTarget === 'string' && (fetchedTarget.startsWith('http://') || fetchedTarget.startsWith('https://'))) {
+                imgData.url = fetchedTarget
+              }
             }
           }
         }
@@ -376,9 +380,9 @@ class MediaRefStore {
 
     if (!rawBuffer) return null
 
-    // 3. GIF / Image optimization and payload guard
+    // 3. GIF / Image optimization and payload guard (only for compressed context images)
     // If it is a GIF and exceeds 1.2MB, try animated compression; fall back to 1st frame
-    if (detectedMime === 'image/gif' && rawBuffer.length > 1.2 * 1024 * 1024) {
+    if (!isRaw && detectedMime === 'image/gif' && rawBuffer.length > 1.2 * 1024 * 1024) {
       const opt = optimizeGifBuffer(rawBuffer, 1.2 * 1024 * 1024)
       if (opt.method === 'compressed_anim') {
         console.log(
@@ -387,10 +391,10 @@ class MediaRefStore {
         rawBuffer = opt.buffer
       } else if (opt.method === 'first_frame') {
         console.log(
-          `[RefStore] Extracted first frame for large GIF (${ref}): ${(rawBuffer.length / 1024 / 1024).toFixed(2)}MB -> ${(opt.buffer.length / 1024).toFixed(1)}KB (first-frame fallback)`
+          `[RefStore] Extracted first frame for large GIF (${ref}): ${(rawBuffer.length / 1024 / 1024).toFixed(2)}MB -> ${(opt.buffer.length / 1024).toFixed(1)}KB (first-frame static GIF fallback)`
         )
         rawBuffer = opt.buffer
-        detectedMime = 'image/jpeg'
+        // extractFirstFrameFromGif outputs a valid single-frame static GIF; keep image/gif MIME
       }
     }
 
@@ -462,12 +466,50 @@ class MediaRefStore {
     if (isRaw) {
       imgData.rawBase64 = base64
       imgData.rawMimeType = mimeType
+      this.enforceCacheByteBudget(ref)
     } else if (!isCustomResize) {
       imgData.base64 = base64
       imgData.mimeType = mimeType
+      this.enforceCacheByteBudget(ref)
     }
 
     return { base64, mimeType }
+  }
+
+  /**
+   * 限制内存中缓存的 base64 总字节数，超限时优先回收最老条目的 base64（保留 url/file 元数据，
+   * 需要时可按需重新拉取，保证“字在图在”且防止 RSS 无限增长）。
+   * 对于无 url/file 来源的纯内存 Buffer 图片，跳过清理以免丢失数据。
+   */
+  private enforceCacheByteBudget(protectRef?: string): void {
+    let totalBytes = 0
+    for (const item of this.store.values()) {
+      if (item.type !== 'image') continue
+      const img = item as ImageRefData & { rawBase64?: string }
+      if (img.base64) totalBytes += img.base64.length
+      if (img.rawBase64) totalBytes += img.rawBase64.length
+    }
+    if (totalBytes <= this.maxCacheBytes) return
+
+    const targetBytes = Math.floor(this.maxCacheBytes * 0.75)
+    for (const [key, item] of this.store.entries()) {
+      if (totalBytes <= targetBytes) break
+      if (key === protectRef || item.type !== 'image') continue
+      const img = item as ImageRefData & { rawBase64?: string; rawMimeType?: string }
+      const canRefetch = Boolean(img.url || img.file)
+      if (!canRefetch) continue
+
+      if (img.rawBase64) {
+        totalBytes -= img.rawBase64.length
+        delete img.rawBase64
+        delete img.rawMimeType
+      }
+      if (totalBytes > targetBytes && img.base64) {
+        totalBytes -= img.base64.length
+        delete img.base64
+        delete img.mimeType
+      }
+    }
   }
 
   private cleanup(): void {

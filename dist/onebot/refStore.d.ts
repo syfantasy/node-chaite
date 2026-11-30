@@ -58,6 +58,7 @@ declare class MediaRefStore {
     private store;
     private pinnedRefs;
     private maxItems;
+    private maxCacheBytes;
     private ttlMs;
     /**
      * 锁定特定 ref，阻止因 TTL 或容量清理被淘汰（字在图在，与会话流水生命周期同生共死）
@@ -93,12 +94,19 @@ declare class MediaRefStore {
      */
     resolveImage(ref: string, onebotClient?: any, options?: {
         raw?: boolean;
+        compress?: boolean;
         maxDimension?: number;
         quality?: number;
     }): Promise<{
         base64: string;
         mimeType: string;
     } | null>;
+    /**
+     * 限制内存中缓存的 base64 总字节数，超限时优先回收最老条目的 base64（保留 url/file 元数据，
+     * 需要时可按需重新拉取，保证“字在图在”且防止 RSS 无限增长）。
+     * 对于无 url/file 来源的纯内存 Buffer 图片，跳过清理以免丢失数据。
+     */
+    private enforceCacheByteBudget;
     private cleanup;
 }
 export declare const mediaRefStore: MediaRefStore;

@@ -133,8 +133,9 @@ async function handleTriggerAction(actionName: string, field: any) {
                 const updated = plugins.value.find(p => p.id === pluginId)
                 if (updated) {
                   configPlugin.value = updated
-                  configFormData.value = { ...(updated.config || {}) }
-                  configRawJson.value = JSON.stringify(updated.config || {}, null, 2)
+                  const merged = buildConfigWithDefaults(updated)
+                  configFormData.value = merged
+                  configRawJson.value = JSON.stringify(merged, null, 2)
                 }
                 setTimeout(() => {
                   qrModalVisible.value = false
@@ -161,8 +162,9 @@ async function handleTriggerAction(actionName: string, field: any) {
         const updated = plugins.value.find(p => p.id === pluginId)
         if (updated) {
           configPlugin.value = updated
-          configFormData.value = { ...(updated.config || {}) }
-          configRawJson.value = JSON.stringify(updated.config || {}, null, 2)
+          const merged = buildConfigWithDefaults(updated)
+          configFormData.value = merged
+          configRawJson.value = JSON.stringify(merged, null, 2)
         }
       }
     } else {
@@ -344,8 +346,7 @@ function getCommonFields(plugin: PluginMeta | null) {
   return plugin.configSchema.filter((f: any) => f.group === 'common')
 }
 
-function openConfigModal(plugin: PluginMeta) {
-  configPlugin.value = plugin
+function buildConfigWithDefaults(plugin: PluginMeta) {
   let currentCfg = plugin.config || {}
   while (
     currentCfg &&
@@ -364,7 +365,12 @@ function openConfigModal(plugin: PluginMeta) {
       }
     }
   }
-  const mergedCfg = { ...schemaDefaults, ...currentCfg }
+  return { ...schemaDefaults, ...currentCfg }
+}
+
+function openConfigModal(plugin: PluginMeta) {
+  configPlugin.value = plugin
+  const mergedCfg = buildConfigWithDefaults(plugin)
   configFormData.value = mergedCfg
   configRawJson.value = JSON.stringify(mergedCfg, null, 2)
 

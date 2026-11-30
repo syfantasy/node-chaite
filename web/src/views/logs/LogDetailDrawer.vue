@@ -350,12 +350,23 @@ const foldedRawResponse = computed(() => {
           </div>
         </NTabPane>
 
-        <!-- Tab 5: 错误追踪 -->
-        <NTabPane v-if="log.level === 'error' || errorPayload || log.detail" name="error" tab="错误追踪">
-          <NAlert type="error" title="执行异常" class="mb-3">
+        <!-- Tab 5: 错误追踪 / 执行详情 -->
+        <NTabPane
+          v-if="log.level === 'error' || errorPayload || log.detail"
+          name="error"
+          :tab="log.level === 'error' || errorPayload ? '错误追踪' : '执行详情'"
+        >
+          <NAlert
+            :type="log.level === 'error' || errorPayload ? 'error' : 'info'"
+            :title="log.level === 'error' || errorPayload ? '执行异常' : '执行详情'"
+            class="mb-3"
+          >
             {{ errorPayload?.message || log.detail || log.summary }}
           </NAlert>
-          <pre v-if="errorPayload?.stack || log.detail" class="p-3 bg-red-950/20 text-red-600 rounded text-xs overflow-x-auto font-mono">
+          <pre
+            v-if="errorPayload?.stack || log.detail"
+            :class="log.level === 'error' || errorPayload ? 'p-3 bg-red-950/20 text-red-600 rounded text-xs overflow-x-auto font-mono' : 'p-3 bg-gray-900 text-gray-100 rounded text-xs overflow-x-auto font-mono'"
+          >
 {{ errorPayload?.stack || log.detail }}
           </pre>
         </NTabPane>
