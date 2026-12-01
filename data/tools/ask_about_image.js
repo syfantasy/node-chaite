@@ -96,37 +96,30 @@ export default class AskAboutImage extends CustomTool {
     this.name = 'ask_about_image'
     this.function = {
       name: 'ask_about_image',
-      description: `查看并描述聊天上下文中的单张或多张图片原图（在上下文中以 [图片 ref:xxx] 标记显示）。同时查看或对比多张图片时请优先使用 image_refs 数组（单次上限可配置，默认 4 张），避免循环多次调用；单图可使用 image_ref。
-
-【核心使用规范】：
-1. 若当前对话中你已经能直接看清图片内容和文字细节，请直接作答，不要多此一举调用本工具。
-2. 本工具适用于以下两种情况：
-   - 上下文中的图片因压缩导致小字模糊、拍屏反光或细节看不清，需要查看【原图高清细节】；
-   - 因上下文长度截断等原因看不到画面、仅在文本流中看到 [图片 ref:xxx] 占位符，或当前模型无直接识图能力。
-3. 默认直接发送原图；若调用时因图片体积或分辨率超出模型限制而报错，请根据返回的报错信息传入 max_dimension（如 2048、1600、1280）和/或 quality（如 80、70）压缩后重试。`,
+      description: '查看聊天上下文中的图片高清原图（[图片 ref:xxx]）。多图对比优先传 image_refs（上限可配置）。仅在压缩图小字看不清、画面被截断只剩 ref 占位符或无直接识图能力时调用；若已能看清请直接作答。默认传原图，超限报错时可传 max_dimension/quality 压缩重试。',
       parameters: {
         type: 'object',
         properties: {
           image_refs: {
             type: 'array',
             items: { type: 'string' },
-            description: '批量查看的图片引用 ID 数组（例如 ["img_aaa", "img_bbb"]），默认单次最多 4 张，适合多图对比或同时识字。'
+            description: '批量图片引用数组，如 ["img_aaa", "img_bbb"]。'
           },
           image_ref: {
             type: 'string',
-            description: '单张图片引用 ID，即上下文 [图片 ref:xxx] 标记中的 xxx（例如 img_19c89e66，兼容单图调用）。'
+            description: '单张图片引用 ID，如 "img_19c89e66"。'
           },
           question: {
             type: 'string',
-            description: '你想了解图片的具体方面（如"图中的小字写了什么"、"对比两张图的区别"等）。留空则获得整体画面描述。'
+            description: '要关注的具体问题，留空则返回整体描述。'
           },
           max_dimension: {
             type: 'number',
-            description: '可选。限制图片长边最大像素（如 2048、1600、1280）。默认不传以发送原图；仅当原图超出模型规格报错时传入此参数压缩重试。'
+            description: '长边最大像素（如 2048/1600/1280），仅超限重试时传入。'
           },
           quality: {
             type: 'number',
-            description: '可选。JPEG 压缩质量（1-100，默认 80），仅在传入 maxDimension 时生效。'
+            description: 'JPEG 压缩质量（1~100，默认 80），配合 max_dimension 生效。'
           }
         },
         required: []
