@@ -228,6 +228,7 @@
       <li class="nav-item"><a href="#media-ref" class="nav-link">5. 多媒体 Ref 体系规范</a></li>
       <li class="nav-item"><a href="#renderer-service" class="nav-link">6. 服务总线与原生渲染</a></li>
       <li class="nav-item"><a href="#storage-advanced" class="nav-link">7. 存储、工具与时限管理</a></li>
+      <li class="nav-item"><a href="#tool-standard" class="nav-link">8. 工具参数与批量任务规范</a></li>
     </ul>
   </aside>
 
@@ -917,6 +918,59 @@ await ctx.storage.delete('user_level_' + e.userId)</code></pre>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <h2 id="tool-standard">8. 工具参数与批量任务统一规范</h2>
+    <div class="card">
+      <p>为降低多工具同时挂载时模型传参出错率并减少多轮串行调用，Chaite 原生工具（<code>data/tools/*.js</code>）与插件注册工具统一遵循 <code>snake_case</code> 参数命名、批量数组优先与可配置上限规范：</p>
+      <table>
+        <thead>
+          <tr>
+            <th>语义类别</th>
+            <th>标准参数名（对外 Schema）</th>
+            <th>内置别名容错（<code>run()</code> 内部）</th>
+            <th>可配置上限项</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>搜索查询</strong></td>
+            <td><code>queries</code> / <code>query</code> / <code>limit</code></td>
+            <td><code>keywords</code> / <code>keyword</code> / <code>q</code></td>
+            <td><code>default_limit</code> / <code>max_batch_queries</code> / <code>max_batch_search</code></td>
+          </tr>
+          <tr>
+            <td><strong>图片引用与处理</strong></td>
+            <td><code>image_refs</code> / <code>image_ref</code> / <code>max_dimension</code></td>
+            <td><code>refs</code> / <code>ref</code> / <code>maxDimension</code></td>
+            <td><code>max_batch_images</code> / <code>max_batch_process</code> / <code>max_batch_send</code></td>
+          </tr>
+          <tr>
+            <td><strong>视频 / 歌曲 ID</strong></td>
+            <td><code>video_ids</code> / <code>video_id</code>、<code>song_ids</code> / <code>song_id</code></td>
+            <td><code>bv_id</code> / <code>bvid</code> / <code>videoId</code> / <code>aid</code> / <code>ids</code> / <code>id</code></td>
+            <td><code>maxBatchSend</code> / <code>max_batch_send</code>（默认 3）</td>
+          </tr>
+          <tr>
+            <td><strong>用户与发送目标</strong></td>
+            <td><code>user_ids</code> / <code>user_id</code> / <code>group_id</code></td>
+            <td><code>qqs</code> / <code>qq</code> / <code>groupId</code> / <code>target</code></td>
+            <td><code>max_batch_fetch</code>（默认 10）</td>
+          </tr>
+          <tr>
+            <td><strong>网页提取 / 截图</strong></td>
+            <td><code>urls</code> / <code>url</code> / <code>action</code></td>
+            <td><code>links</code> / <code>link</code></td>
+            <td><code>max_batch_urls</code>（默认 5）</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>核心约束与最佳实践</h3>
+      <ul>
+        <li><strong>配置路径自动路由</strong>：独立工具在类上声明 <code>configSchema</code> 后，Web 控制台会自动渲染配置表单，按优先级读写 <code>data/&lt;toolName&gt;/config.json</code> 或通用路径 <code>data/tools_config/&lt;toolName&gt;.json</code>；插件工具通过 <code>plugins/apps/&lt;id&gt;/schema.json</code> 与 <code>config.json</code> 管理，且调用 <code>reloadPlugin()</code> 时会同步刷新 <code>schema.json</code>。</li>
+        <li><strong>防刷屏与错误隔离</strong>：批量检索（如 <code>serp</code>）合并至单张合并转发卡片发出；批量图片/截图（如 <code>GetQQAvatar</code>、<code>web_extract</code>）合并为单条多图消息；单条失败独立捕获不中断其余任务，超上限自动截断并提示。</li>
+        <li><strong>原生 <code>ask_about_image</code> 批量识图</strong>：支持通过 <code>image_refs</code> 一次并发解析最多 4 张图片（可配置 <code>max_batch_images</code>）并在单次视觉模型调用中对比识别，纵向长图自动切片。</li>
+      </ul>
     </div>
   </main>
 
