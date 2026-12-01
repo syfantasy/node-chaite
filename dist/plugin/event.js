@@ -92,6 +92,38 @@ export class ChaiteEvent {
         throw new Error('当前协议适配器不支持贴表情回应 (setReaction)');
     }
     /**
+     * 跨协议引用回复群聊/私聊中的指定历史消息
+     */
+    async replyTo(messageId, text) {
+        const mid = String(messageId ?? '').trim();
+        const body = String(text ?? '').trim();
+        if (!mid)
+            throw new Error('缺少目标消息 ID');
+        if (!body)
+            throw new Error('回复内容不能为空');
+        const client = this.client || globalThis.onebotClient;
+        if (client && typeof client.replyMessage === 'function') {
+            return client.replyMessage(this.groupId, mid, body, this.userId);
+        }
+        const segments = [
+            { type: 'reply', data: { id: mid } },
+            { type: 'text', data: { text: body } },
+        ];
+        if (this.groupId && client?.sendGroupMsg) {
+            return client.sendGroupMsg(Number(this.groupId), segments);
+        }
+        if (this.groupId && client?.callAction) {
+            return client.callAction('send_group_msg', { group_id: Number(this.groupId), message: segments });
+        }
+        if (this.userId && client?.sendPrivateMsg) {
+            return client.sendPrivateMsg(Number(this.userId), segments);
+        }
+        if (this.userId && client?.callAction) {
+            return client.callAction('send_private_msg', { user_id: Number(this.userId), message: segments });
+        }
+        throw new Error('当前协议适配器不支持指定消息引用回复');
+    }
+    /**
      * 跨协议统一获取被引用/被回复的消息对象（按需懒加载并缓存）
      * 自动抹平 icqq (e.source) 与 OneBot (get_msg) 的协议差异
      */

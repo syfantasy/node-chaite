@@ -26,6 +26,7 @@ async function bootstrapOnce() {
   ;(globalThis as any).chaitePluginManager = pluginManager
   ;(globalThis as any).mediaRefStore = mediaRefStore
   ;(globalThis as any).groupHistoryBuffer = groupHistoryBuffer
+  ;(globalThis as any).groupMessageRefStore = groupMessageRefStore
 
   // 1.1 Register Core Message Pipeline (AI conversation & system commands)
   pluginManager.setMessagePipelineHandler(async (event: ChaiteEvent, chatOptions?: any) => {

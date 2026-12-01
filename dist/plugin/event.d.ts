@@ -99,6 +99,10 @@ export declare class ChaiteEvent {
      */
     react(emojiId: string | number, messageId?: string | number, set?: boolean): Promise<boolean>;
     /**
+     * 跨协议引用回复群聊/私聊中的指定历史消息
+     */
+    replyTo(messageId: string | number, text: string): Promise<any>;
+    /**
      * 跨协议统一获取被引用/被回复的消息对象（按需懒加载并缓存）
      * 自动抹平 icqq (e.source) 与 OneBot (get_msg) 的协议差异
      */
