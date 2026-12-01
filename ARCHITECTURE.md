@@ -585,3 +585,7 @@ Chaite 提供了覆盖大模型调用全生命周期的中间件处理器机制�
 - **插件热重载同步 Schema**：
   - `PluginManager.reloadPlugin(id)` 在重载插件时会同时从磁盘重读 `config.json` 与 `schema.json`，新增的配置表单项无需重启主进程即可在 Web 控制台生效。
 
+- **跨协议表情回应抽象（`event.react` / `adapter.setReaction`）**：
+  - `ChaiteEvent.prototype.react(emojiId, messageId?, set?)` 提供协议无关的贴表情回应能力；
+  - `adapter-onebot` 与 `OneBotClient` 底层映射至 `set_msg_emoji_like`，云崽/ICQQ 桥接层（`chatgpt-plugin/utils/client.js`）底层映射至 `e.group.setReaction` / `e.group.setEmojiLike` / `e.bot.sendApi`；
+  - AI 工具（如 `ReactMessage`）仅调用 `event.react()`，无需耦合具体协议端。

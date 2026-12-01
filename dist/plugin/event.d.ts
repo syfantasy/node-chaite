@@ -92,6 +92,13 @@ export declare class ChaiteEvent {
      */
     callAction(action: string, params?: Record<string, any>): Promise<any>;
     /**
+     * 跨协议统一贴表情回应（自动兼容 OneBot set_msg_emoji_like 与 ICQQ / 云崽 setReaction）
+     * @param emojiId QQ 表情 ID（如 "76" 赞、"128077" 👍 等）
+     * @param messageId 可选，目标消息 ID；默认对当前触发消息贴表情
+     * @param set 可选，true 为贴表情（默认），false 为取消
+     */
+    react(emojiId: string | number, messageId?: string | number, set?: boolean): Promise<boolean>;
+    /**
      * 跨协议统一获取被引用/被回复的消息对象（按需懒加载并缓存）
      * 自动抹平 icqq (e.source) 与 OneBot (get_msg) 的协议差异
      */

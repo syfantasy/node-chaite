@@ -129,6 +129,13 @@ export class OneBotClient extends EventEmitter {
         }
         this.pendingCalls.clear();
     }
+    async setReaction(messageId, emojiId, set = true) {
+        return this.callAction('set_msg_emoji_like', {
+            message_id: Number(messageId),
+            emoji_id: String(emojiId),
+            set: set !== false,
+        });
+    }
     async sendGroupMsg(groupId, message) {
         return this.callAction('send_group_msg', {
             group_id: groupId,

@@ -159,6 +159,36 @@ export class ChaiteEvent {
   }
 
   /**
+   * 跨协议统一贴表情回应（自动兼容 OneBot set_msg_emoji_like 与 ICQQ / 云崽 setReaction）
+   * @param emojiId QQ 表情 ID（如 "76" 赞、"128077" 👍 等）
+   * @param messageId 可选，目标消息 ID；默认对当前触发消息贴表情
+   * @param set 可选，true 为贴表情（默认），false 为取消
+   */
+  async react(emojiId: string | number, messageId?: string | number, set: boolean = true): Promise<boolean> {
+    const targetMsgId = messageId ?? this.messageId ?? this.raw?.message_id
+    if (targetMsgId === undefined || targetMsgId === null || String(targetMsgId).trim() === '') {
+      throw new Error('缺少目标消息 ID，无法贴表情回应')
+    }
+    const eid = String(emojiId).trim()
+    if (!eid) throw new Error('缺少表情 ID')
+
+    const client = this.client || (globalThis as any).onebotClient
+    if (client && typeof client.setReaction === 'function') {
+      await client.setReaction(targetMsgId, eid, set)
+      return true
+    }
+    if (client && typeof client.callAction === 'function') {
+      await client.callAction('set_msg_emoji_like', {
+        message_id: Number(targetMsgId),
+        emoji_id: eid,
+        set: set !== false,
+      })
+      return true
+    }
+    throw new Error('当前协议适配器不支持贴表情回应 (setReaction)')
+  }
+
+  /**
    * 跨协议统一获取被引用/被回复的消息对象（按需懒加载并缓存）
    * 自动抹平 icqq (e.source) 与 OneBot (get_msg) 的协议差异
    */

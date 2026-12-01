@@ -384,7 +384,7 @@ export class GroupHistoryBuffer {
     const key = `${gid}:${uid}`
     const cached = this.memberMetaCache.get(key)
     if (cached && Date.now() < cached.expire) {
-      return { title: cached.title, level: cached.level }
+      return { title: cached.title, level: cached.level, age: cached.age, sex: cached.sex }
     }
 
     const caller = onebotClient?.callAction || onebotClient?.callApi

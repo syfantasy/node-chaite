@@ -18,6 +18,7 @@ export declare class OneBotClient extends EventEmitter {
     private handleIncoming;
     callAction<T = unknown>(action: string, params?: Record<string, unknown>, timeoutMs?: number): Promise<OneBotActionResponse<T>>;
     private rejectAllPending;
+    setReaction(messageId: number | string, emojiId: number | string, set?: boolean): Promise<any>;
     sendGroupMsg(groupId: number, message: OneBotSegment[] | string): Promise<any>;
     sendPrivateMsg(userId: number, message: OneBotSegment[] | string): Promise<any>;
     sendMsg(params: {
