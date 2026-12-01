@@ -208,6 +208,33 @@ router.get('/:id/config', (req, res) => {
             }
         }
         catch { }
+        // 自动按 configSchema 补全缺失的默认配置项，确保前端表单视图直接显示全部已声明字段
+        if (schema && typeof schema === 'object' && !Array.isArray(schema)) {
+            if (!config || typeof config !== 'object' || Array.isArray(config)) {
+                config = {};
+            }
+            let patched = false;
+            for (const [key, meta] of Object.entries(schema)) {
+                if (config[key] === undefined) {
+                    if (meta && meta.default !== undefined) {
+                        config[key] = meta.default;
+                    }
+                    else if (meta?.type === 'number' && meta.placeholder !== undefined && meta.placeholder !== '' && Number.isFinite(Number(meta.placeholder))) {
+                        config[key] = Number(meta.placeholder);
+                    }
+                    else if (meta?.type === 'boolean' || meta?.type === 'switch') {
+                        config[key] = false;
+                    }
+                    else {
+                        config[key] = '';
+                    }
+                    patched = true;
+                }
+            }
+            if (patched) {
+                rawText = JSON.stringify(config, null, 2);
+            }
+        }
         return { filePath: relativePath, rawText, config, schema, managedByPlugin };
     });
 });
