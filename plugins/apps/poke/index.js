@@ -1,6 +1,6 @@
 export const name = '戳一戳互动 (poke)'
-export const version = '1.2.0'
-export const description = '捕获戳一戳事件，当机器人被戳时触发 AI 大模型回复或趣味互动，忽略群友互戳'
+export const version = '1.3.0'
+export const description = '捕获戳一戳事件，支持连戳防抖聚合与单会话并发限制，防止连点模块打爆模型'
 
 const DEFAULT_RESPONSES = [
   '再戳，再戳就把你吃掉！( >﹏< )',
@@ -18,6 +18,102 @@ const DEFAULT_RESPONSES = [
 export default async function setup(ctx) {
   const logger = ctx.logger
 
+  // 会话级防抖桶与并发锁：key 为 group:<gid> 或 private:<uid>
+  const pendingBuckets = new Map()
+  const inFlightSessions = new Set()
+
+  if (typeof ctx.onDestroy === 'function') {
+    ctx.onDestroy(() => {
+      for (const bucket of pendingBuckets.values()) {
+        if (bucket.debounceTimer) clearTimeout(bucket.debounceTimer)
+        if (bucket.maxWaitTimer) clearTimeout(bucket.maxWaitTimer)
+      }
+      pendingBuckets.clear()
+      inFlightSessions.clear()
+    })
+  }
+
+  function buildPokeSummary(countsMap, totalCount) {
+    if (totalCount <= 1) return '[戳了你一下]'
+    if (countsMap.size <= 1) {
+      return `[连续戳了你 ${totalCount} 下]`
+    }
+    const parts = Array.from(countsMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map(item => `${item.name || item.userId} ${item.count}下`)
+      .join('、')
+    return `[多位群友连续戳了你共 ${totalCount} 下（${parts}）]`
+  }
+
+  async function executePokeReply(sessionKey, latestEvent, countsMap, totalCount) {
+    if (inFlightSessions.has(sessionKey)) {
+      logger.info(`会话 [${sessionKey}] 正在处理上一轮戳一戳回复，已跳过并发触发`)
+      return
+    }
+    inFlightSessions.add(sessionKey)
+
+    const cfg = ctx.config || {}
+    try {
+      const summaryText = buildPokeSummary(countsMap, totalCount)
+      logger.info(`触发戳一戳聚合响应 [${sessionKey}]: ${summaryText}`)
+
+      // 反戳逻辑：按聚合后的操作者去重各反戳 1 次，避免连戳 20 下反戳 20 下触发风控
+      if (cfg.pokeBack && latestEvent.groupId && latestEvent.callAction) {
+        const uniqueUsers = Array.from(countsMap.keys()).slice(0, 3)
+        uniqueUsers.forEach((uid, idx) => {
+          setTimeout(() => {
+            latestEvent.callAction('group_poke', {
+              group_id: Number(latestEvent.groupId),
+              user_id: Number(uid),
+            }).catch(() => {})
+          }, 500 + idx * 400)
+        })
+      }
+
+      const mode = cfg.mode || 'ai'
+      if (mode === 'ai') {
+        latestEvent._pokeAiTriggered = true
+        latestEvent._pokeSummaryText = summaryText
+        if (cfg.presetId) {
+          latestEvent.presetId = cfg.presetId
+        }
+        if (typeof ctx.dispatchPipeline === 'function') {
+          await ctx.dispatchPipeline(latestEvent)
+        } else {
+          logger.warn('当前 Chaite 核心未暴露 dispatchPipeline，无法异步派发防抖后的戳一戳事件')
+        }
+        return
+      }
+
+      // 固定词库模式
+      let responses = DEFAULT_RESPONSES
+      if (typeof cfg.responses === 'string' && cfg.responses.trim()) {
+        responses = cfg.responses.split('\n').map((s) => s.trim()).filter(Boolean)
+      } else if (Array.isArray(cfg.responses) && cfg.responses.length > 0) {
+        responses = cfg.responses.filter(Boolean)
+      }
+
+      const replyText = responses[Math.floor(Math.random() * responses.length)]
+      if (typeof latestEvent.reply === 'function') {
+        await latestEvent.reply(replyText)
+      }
+    } catch (err) {
+      logger.error('处理戳一戳响应失败:', err)
+    } finally {
+      inFlightSessions.delete(sessionKey)
+    }
+  }
+
+  function flushBucket(sessionKey) {
+    const bucket = pendingBuckets.get(sessionKey)
+    if (!bucket) return
+    pendingBuckets.delete(sessionKey)
+    if (bucket.debounceTimer) clearTimeout(bucket.debounceTimer)
+    if (bucket.maxWaitTimer) clearTimeout(bucket.maxWaitTimer)
+    void executePokeReply(sessionKey, bucket.latestEvent, bucket.counts, bucket.totalCount)
+  }
+
   ctx.onPoke(async (event) => {
     const cfg = ctx.config || {}
     if (cfg.enabled === false) {
@@ -31,14 +127,12 @@ export default async function setup(ctx) {
       Boolean(event.isSelfPoke) ||
       (Boolean(selfId) && String(event.targetId) === String(selfId))
 
-    // 别人互戳：直接忽略消费，避免无端发言
+    // 别人互戳：直接忽略消费
     if (!isSelfPoke) {
       return true
     }
 
-    const userId = event.userId || event.operatorId
-
-    // 检查黑名单：若操作者在黑名单中，直接阻断，既不反戳也不回复
+    const userId = String(event.userId || event.operatorId || '')
     const isBanned = globalThis.banManager?.isTargetBanned
       ? globalThis.banManager.isTargetBanned(userId, 'user', appConfig)
       : false
@@ -47,48 +141,55 @@ export default async function setup(ctx) {
       return true
     }
 
-    logger.info(`收到来自用户 [${userId}] 的戳一戳`)
+    const sessionKey = event.groupId ? `group:${event.groupId}` : `private:${userId}`
 
-    // 反戳逻辑（如果开启）：尝试反戳回去
-    if (cfg.pokeBack && event.groupId && event.callAction) {
-      setTimeout(() => {
-        event.callAction('group_poke', {
-          group_id: Number(event.groupId),
-          user_id: Number(userId),
-        }).catch(() => {})
-      }, 500)
+    // 单会话并发限制：AI 正在回复当前会话的戳一戳时，直接拦截后续连戳
+    if (inFlightSessions.has(sessionKey)) {
+      logger.debug?.(`会话 [${sessionKey}] 正在回复戳一戳中，忽略并发连戳 (from ${userId})`)
+      return true
     }
 
-    // 模式判断：默认为 'ai'（智能大模型响应）
-    const mode = cfg.mode || 'ai'
-    if (mode === 'ai') {
-      // 显式授权核心流水线处理本次戳一戳（未经过本插件授权的戳一戳不会穿透触发 AI）
-      event._pokeAiTriggered = true
-      // 传递指定的预设 ID 给事件
-      if (cfg.presetId) {
-        event.presetId = cfg.presetId
+    const rawDebounce = Number(cfg.debounceSec)
+    const debounceMs = Number.isFinite(rawDebounce) && rawDebounce >= 0 ? Math.round(rawDebounce * 1000) : 2500
+    const rawMaxWait = Number(cfg.maxWaitSec)
+    const maxWaitMs = Number.isFinite(rawMaxWait) && rawMaxWait > 0 ? Math.round(rawMaxWait * 1000) : 6000
+
+    const senderName = event.sender?.card || event.sender?.nickname || userId
+
+    // 若防抖设为 0，直接带并发锁执行
+    if (debounceMs <= 0) {
+      const counts = new Map([[userId, { userId, name: senderName, count: 1 }]])
+      void executePokeReply(sessionKey, event, counts, 1)
+      return true
+    }
+
+    let bucket = pendingBuckets.get(sessionKey)
+    if (!bucket) {
+      bucket = {
+        latestEvent: event,
+        counts: new Map(),
+        totalCount: 0,
+        debounceTimer: null,
+        maxWaitTimer: null,
       }
-      // 返回 false，放行给 Chaite 主流水线由 AI 大模型响应（携带群聊流水、花名册与戳一戳环境说明）
-      return false
+      pendingBuckets.set(sessionKey, bucket)
+      bucket.maxWaitTimer = setTimeout(() => flushBucket(sessionKey), Math.max(maxWaitMs, debounceMs))
     }
 
-    // 固定词库模式
-    let responses = DEFAULT_RESPONSES
-    if (typeof cfg.responses === 'string' && cfg.responses.trim()) {
-      responses = cfg.responses.split('\n').map((s) => s.trim()).filter(Boolean)
-    } else if (Array.isArray(cfg.responses) && cfg.responses.length > 0) {
-      responses = cfg.responses.filter(Boolean)
+    bucket.latestEvent = event
+    bucket.totalCount += 1
+    const prev = bucket.counts.get(userId)
+    if (prev) {
+      prev.count += 1
+      if (senderName) prev.name = senderName
+    } else {
+      bucket.counts.set(userId, { userId, name: senderName, count: 1 })
     }
 
-    const replyText = responses[Math.floor(Math.random() * responses.length)]
-    try {
-      if (typeof event.reply === 'function') {
-        await event.reply(replyText)
-      }
-    } catch (err) {
-      logger.error('回复戳一戳消息失败:', err)
-    }
+    if (bucket.debounceTimer) clearTimeout(bucket.debounceTimer)
+    bucket.debounceTimer = setTimeout(() => flushBucket(sessionKey), debounceMs)
 
+    // 返回 true 消费原始事件，等待防抖聚合后由 dispatchPipeline 统一派发
     return true
   })
 }

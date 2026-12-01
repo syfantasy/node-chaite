@@ -412,9 +412,9 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                 await groupHistoryBuffer.recordMessage(rawEvent, onebotAdapter);
             }
             else if (event.isPoke) {
-                const pokeActionText = event.isSelfPoke
+                const pokeActionText = event._pokeSummaryText || (event.isSelfPoke
                     ? '[戳了戳 机器人]'
-                    : `[戳了戳 QQ ${event.targetId || '群友'}]`;
+                    : `[戳了戳 QQ ${event.targetId || '群友'}]`);
                 groupHistoryBuffer.recordCustomMessage(gid, {
                     userId: event.userId || rawEvent.operator_id || rawEvent.user_id,
                     nickname: event.sender?.nickname || '',
@@ -455,7 +455,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
         onebot: onebotAdapter,
     });
     if (event.isPoke) {
-        userMessage.content = [{ type: 'text', text: '[戳了你一下]' }];
+        userMessage.content = [{ type: 'text', text: event._pokeSummaryText || '[戳了你一下]' }];
     }
     // 本轮注入的上下文（场景协议/流水/花名册/环境/附图）最终放在了哪里：
     //   · 并入历史首条 user 时，它不在 userMessage.content 里 —— 日志要单独补上；

@@ -432,9 +432,9 @@ export async function handleMessage(
       if (rawEvent.message_type === 'group') {
         await groupHistoryBuffer.recordMessage(rawEvent, onebotAdapter)
       } else if (event.isPoke) {
-        const pokeActionText = event.isSelfPoke
+        const pokeActionText = (event as any)._pokeSummaryText || (event.isSelfPoke
           ? '[戳了戳 机器人]'
-          : `[戳了戳 QQ ${event.targetId || '群友'}]`
+          : `[戳了戳 QQ ${event.targetId || '群友'}]`)
         groupHistoryBuffer.recordCustomMessage(gid, {
           userId: event.userId || rawEvent.operator_id || rawEvent.user_id,
           nickname: event.sender?.nickname || '',
@@ -479,7 +479,7 @@ export async function handleMessage(
   })
 
   if (event.isPoke) {
-    userMessage.content = [{ type: 'text', text: '[戳了你一下]' }]
+    userMessage.content = [{ type: 'text', text: (event as any)._pokeSummaryText || '[戳了你一下]' }]
   }
 
   // 本轮注入的上下文（场景协议/流水/花名册/环境/附图）最终放在了哪里：

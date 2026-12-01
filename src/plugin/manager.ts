@@ -494,6 +494,11 @@ export class PluginManager {
       onPoke: (handler) => {
         instance.pokeHandlers.push(handler)
       },
+      dispatchPipeline: async (event: ChaiteEvent) => {
+        if (this.messagePipelineHandler) {
+          await this.messagePipelineHandler(event)
+        }
+      },
       onMemberJoin: (handler) => {
         instance.memberJoinHandlers.push(handler)
       },

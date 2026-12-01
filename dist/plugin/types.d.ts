@@ -135,6 +135,8 @@ export interface PluginContext {
     onDestroy: (cleanupFn: () => void | Promise<void>) => void;
     emitMessage: (event: ChaiteEvent) => Promise<boolean>;
     onPoke: (handler: (e: ChaiteEvent) => Promise<boolean | void>) => void;
+    /** 异步将已授权的事件重新投入 Chaite 核心对话流水线（如防抖聚合后的戳一戳） */
+    dispatchPipeline?: (event: ChaiteEvent) => Promise<void>;
     onMemberJoin: (handler: (e: ChaiteEvent) => Promise<boolean | void>) => void;
     onMemberLeave: (handler: (e: ChaiteEvent) => Promise<boolean | void>) => void;
     onRequest: (handler: (e: ChaiteEvent) => Promise<boolean | void>) => void;

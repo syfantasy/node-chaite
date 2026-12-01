@@ -44,5 +44,19 @@
     "type": "textarea",
     "default": "",
     "description": "仅在模式为「固定词库随机回复」时生效，每行一句；留空使用默认词"
+  },
+  {
+    "key": "debounceSec",
+    "label": "连戳防抖聚合窗口 (秒)",
+    "type": "number",
+    "default": 2.5,
+    "description": "被戳后等待几秒合并连戳次数再发给 AI（默认 2.5 秒；填 0 关闭防抖立即触发）"
+  },
+  {
+    "key": "maxWaitSec",
+    "label": "连戳最大等待上限 (秒)",
+    "type": "number",
+    "default": 6,
+    "description": "若有人用模块持续不停连戳，达到此时长后强制汇总触发一次（默认 6 秒）"
   }
 ]
