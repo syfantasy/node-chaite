@@ -742,7 +742,7 @@ export class PluginManager {
     this.clearInstanceResources(plugin)
 
     if (plugin.meta.enabled) {
-      // 重新读取磁盘上的最新 config.json
+      // 重新读取磁盘上的最新 config.json 与 schema.json
       const pluginDir = path.dirname(plugin.meta.entryPath)
       const configPath = path.join(pluginDir, 'config.json')
       let cfg: Record<string, any> = {}
@@ -750,6 +750,10 @@ export class PluginManager {
         try { cfg = JSON.parse(fs.readFileSync(configPath, 'utf-8')) } catch {}
       }
       plugin.meta.config = cfg
+      const schemaPath = path.join(pluginDir, 'schema.json')
+      if (fs.existsSync(schemaPath)) {
+        try { plugin.meta.configSchema = JSON.parse(fs.readFileSync(schemaPath, 'utf-8')) } catch {}
+      }
       await this.initPluginModule(plugin, plugin.meta.entryPath, cfg)
     }
     return true

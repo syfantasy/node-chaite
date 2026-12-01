@@ -227,7 +227,9 @@ if (img) {
   - 图片数据由 `mediaRefStore` 托管缓存。
 
 ### 2. 图片查询工具 (`ask_about_image`)
-- 仅用于查看因历史截断而看不到画面的占位符图片；
+- 用于查看因历史截断而看不到画面的占位符图片，或查看因压缩导致小字模糊的【原图高清细节】；
+- 支持通过 `image_refs` 数组一次批量查看/对比多张图片（同时兼容单图 `image_ref` 及历史别名 `ref / refs`），单次批量上限可通过 `configSchema` 的 `max_batch_images`（默认 4，存储于 `data/tools_config/ask_about_image.json`）在控制台调整；
+- 纵向极端长截图自动等比切片分段送入视觉模型，支持 `max_dimension`（兼容 `maxDimension`）与 `quality` 压缩重试；
 - 当工具被纯文本主模型调用时，工具会自动在系统内寻找具备 `visual` 能力的子模型发起二级识图，并将描述文本交还给主模型。
 
 ---
@@ -568,5 +570,18 @@ Chaite 提供了覆盖大模型调用全生命周期的中间件处理器机制�
 - 提供 `POST /api/processors/:id/test` 实时运行沙箱调试接口，直观比对输入输出及耗时；
 - 支持在预设与渠道维度按需挂载处理器 ID 列表（`preProcessorIds` / `postProcessorIds`）。
 
-
+### 4. 工具参数命名、批量任务与容错统一规范
+为降低多工具并发挂载（尤其是伪人插话模式）时大模型传参出错与循环串行调用的开销，所有原生工具（`data/tools/*.js`）与插件注册工具均遵循以下统一规范：
+- **全站统一 `snake_case` 参数命名**：
+  - **图片引用**：单张 `image_ref`、批量 `image_refs`（兼容旧别名 `ref / refs`）；
+  - **图片尺寸参数**：统一 `max_dimension`（兼容 `maxDimension`）；
+  - **搜索查询**：单条 `query`、批量 `queries`（兼容 `keyword / keywords / q`）；
+  - **视频 / 歌曲 ID**：`video_id / video_ids`（兼容 `bvid / bv_id / videoId / aid / url`）、`song_id / song_ids`（兼容 `id / ids`）；
+  - **会话发送目标**：统一 `group_id`（群聊）与 `user_id`（私聊，指定时优先），兼容旧 `groupId / qq / target / targetGroupIdOrQQNumber`。
+- **批量任务一等公民设计**：
+  - 支持批量输入的工具在 Schema 中优先声明复数数组参数，并在 `description` 中明确提示“多条优先批量一次调用，避免循环拆分”；
+  - 所有批量上限统一通过工具 `configSchema`（保存至 `data/<toolName>/config.json` 或 `data/tools_config/<toolName>.json`）或插件 `schema.json` 暴露给 Web 控制台可调（如 `max_batch_send`、`max_batch_search`、`max_batch_queries`、`max_batch_images`、`max_batch_urls`、`max_batch_fetch`、`max_batch_process`）；
+  - 批量发送/检索结果优先合并为单条消息或单张合并转发卡片（如 `serp`、`web_extract`、`GetQQAvatar`），单条失败隔离容错不中断整批，超出上限自动截断并提示。
+- **插件热重载同步 Schema**：
+  - `PluginManager.reloadPlugin(id)` 在重载插件时会同时从磁盘重读 `config.json` 与 `schema.json`，新增的配置表单项无需重启主进程即可在 Web 控制台生效。
 
