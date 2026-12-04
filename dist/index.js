@@ -714,6 +714,15 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                 }
                 return;
             }
+            case 'restart': {
+                if (!isMaster) {
+                    await event.reply('❌ 权限不足：该指令仅管理员/主人可用。');
+                    return;
+                }
+                await event.reply('🔄 正在平滑重启 Chaite 服务，请稍候...');
+                restartProcess(process.cwd(), 1500);
+                return;
+            }
         }
     }
     // 4. Trigger & Preset Resolution
