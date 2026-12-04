@@ -6,16 +6,19 @@ import type { ListProcessorDTO } from '@/service/api/processors'
 import { createProcessor, deleteProcessor, fetchProcessorList, updateProcessor, uploadProcessorToCloud } from '@/service/api/processors'
 import ProcessorFormModal from './ProcessorFormModal.vue'
 import ProcessorTestModal from './ProcessorTestModal.vue'
+import ProcessorConfigModal from './ProcessorConfigModal.vue'
 import type { Shareable } from '@/typings/entities/shareable'
 
 function createColumns({
   upload,
   edit,
+  config,
   test,
   remove,
 }: {
   upload: (row: Shareable.ProcessorModel) => void
   edit: (row: Shareable.ProcessorModel) => void
+  config: (row: Shareable.ProcessorModel) => void
   test: (row: Shareable.ProcessorModel) => void
   remove: (row: Shareable.ProcessorModel) => void
 }): DataTableColumns<Shareable.ProcessorModel> {
@@ -75,6 +78,7 @@ function createColumns({
             },
             { default: () => '修改' },
           ),
+          h(NButton, { type: 'warning', strong: true, tertiary: true, size: 'small', onClick: () => config(row) }, { default: () => '配置' }),
           h(NButton, { type: 'success', strong: true, tertiary: true, size: 'small', onClick: () => test(row) }, { default: () => '测试' }),
           h(
             NButton,
@@ -108,6 +112,8 @@ const currentProcessor = ref<Shareable.ProcessorModel>(JSON.parse(JSON.stringify
 const loading = ref(false)
 const showTestModal = ref(false)
 const testingProcessor = ref<Shareable.ProcessorModel>()
+const showConfigModal = ref(false)
+const configuringProcessor = ref<Shareable.ProcessorModel>()
 const processorPage = ref(1)
 const processorPageSize = ref(20)
 const processorTotal = ref(0)
@@ -175,6 +181,10 @@ const columns = createColumns({
     editMode.value = true
     currentProcessor.value = { ...row }
     showModal.value = true
+  },
+  config(row) {
+    configuringProcessor.value = row
+    showConfigModal.value = true
   },
   test(row) {
     testingProcessor.value = row
@@ -280,6 +290,7 @@ function handleProcessorPageSizeChange(pageSize: number) {
       @submit="handleSubmitProcessor"
     />
     <ProcessorTestModal v-model:show="showTestModal" :processor="testingProcessor" />
+    <ProcessorConfigModal v-model:show="showConfigModal" :processor="configuringProcessor" />
   </NSpace>
   </div>
 </template>

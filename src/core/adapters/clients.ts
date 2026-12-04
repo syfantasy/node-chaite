@@ -77,8 +77,9 @@ export class AbstractClient implements IClient {
           if (!existProcessor) {
             const preProcessor = await processorsManager.getInstanceT(preProcessorId)
             if (preProcessor && preProcessor.type === 'pre') {
-              const processorName = extractClassName(preProcessor.code as string) || preProcessor.name
-              const p = await processorsManager.getInstance(processorName)
+              const p =
+                (await processorsManager.getInstance(preProcessor.name)) ||
+                (await processorsManager.getInstance(extractClassName(preProcessor.code as string) || ''))
               if (p) {
                 preProcessors.push(p as PreProcessor)
               }
@@ -100,13 +101,14 @@ export class AbstractClient implements IClient {
           if (!existProcessor) {
             const postProcessor = await processorsManager.getInstanceT(postProcessorId)
             if (postProcessor && postProcessor.type === 'post') {
-              const postProcessorName = extractClassName(postProcessor.code as string) || postProcessor.name
-              const p = await processorsManager.getInstance(postProcessorName)
+              const p =
+                (await processorsManager.getInstance(postProcessor.name)) ||
+                (await processorsManager.getInstance(extractClassName(postProcessor.code as string) || ''))
               if (p) {
                 postProcessors.push(p as PostProcessor)
               }
             } else {
-              this.logger.warn(`preProcessor ${postProcessorId} not found`)
+              this.logger.warn(`postProcessor ${postProcessorId} not found`)
             }
           } else {
             postProcessors.push(existProcessor)
@@ -410,9 +412,9 @@ export class AbstractClient implements IClient {
           const processorStartedAt = Date.now()
           try {
             if (debug) {
-              this.logger.debug(`into preProcessor ${preProcessors.name}}`)
+              this.logger.debug(`into preProcessor ${preProcessors.name}`)
             }
-            message = await preProcessors.process(message)
+            message = await preProcessors.process(message, this.context)
             this.context.chaite.getOperationLogManager()?.addSync({
               type: 'processor.call', level: 'info', summary: `前处理器：${preProcessors.name}`,
               processorName: preProcessors.name, durationMs: Date.now() - processorStartedAt,
@@ -465,19 +467,23 @@ export class AbstractClient implements IClient {
       }
       const _llmCallDuration = Date.now() - _llmCallStart
 
-      // 后处理器
+      // 后处理器（默认仅在最终回复轮次执行；若处理器声明 runOnToolCallTurn=true 则在工具调用中间轮也触发）
       if (modelResponse.role === 'assistant') {
+        const hasToolCalls = Boolean(modelResponse.toolCalls?.length)
         let tempResponse = {
           content: modelResponse.content,
           role: 'assistant',
         } as AssistantMessage
         for (const postProcessor of this.postProcessors || []) {
+          if (hasToolCalls && !(postProcessor as PostProcessor).runOnToolCallTurn) {
+            continue
+          }
           const processorStartedAt = Date.now()
           try {
             if (debug) {
-              this.logger.debug(`into postProcessor ${postProcessor.name}}`)
+              this.logger.debug(`into postProcessor ${postProcessor.name}`)
             }
-            const posted = await postProcessor.process(tempResponse)
+            const posted = await postProcessor.process(tempResponse, this.context)
             if (posted) {
               tempResponse = posted
             }

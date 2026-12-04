@@ -2,6 +2,7 @@
 
 import { AbstractShareable } from './cloud.js'
 import { AssistantMessage, UserMessage } from './models.js'
+import { ChaiteContext } from './common.js'
 import { PROCESSOR_TYPE_MAP } from '../const/index.js'
 
 export class ProcessorDTO extends AbstractShareable<ProcessorDTO> {
@@ -53,6 +54,8 @@ export class ProcessorDTO extends AbstractShareable<ProcessorDTO> {
 export interface Processor {
   type: 'pre' | 'post'
   name: string
+  configSchema?: Record<string, any>
+  config?: Record<string, any>
 }
 
 /**
@@ -61,11 +64,15 @@ export interface Processor {
 export abstract class PreProcessor implements Processor {
   type: 'pre'
 
-  abstract process(message: UserMessage): Promise<UserMessage>
+  abstract process(message: UserMessage, context?: ChaiteContext): Promise<UserMessage>
 
   name: string
 
   id: string
+
+  configSchema?: Record<string, any>
+
+  config?: Record<string, any>
 }
 
 /**
@@ -74,10 +81,17 @@ export abstract class PreProcessor implements Processor {
 export abstract class PostProcessor implements Processor {
   type: 'post'
 
-  abstract process(message: AssistantMessage): Promise<AssistantMessage>
+  abstract process(message: AssistantMessage, context?: ChaiteContext): Promise<AssistantMessage>
 
   name: string
 
   id: string
+
+  /** 默认仅在最终回复轮次执行；设为 true 可在带 toolCalls 的中间轮次也触发 */
+  runOnToolCallTurn?: boolean
+
+  configSchema?: Record<string, any>
+
+  config?: Record<string, any>
 }
 

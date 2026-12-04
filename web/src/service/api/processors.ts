@@ -42,7 +42,7 @@ export function deleteProcessor(id: string) {
 }
 
 export type TestMessageContent = { type: 'text'; text: string } | { type: 'image'; image: string; mimeType?: string } | { type: 'audio'; data: string; format: 'mp3' | 'wav' }
-export function testProcessor(id: string, data: { message: { role: 'user' | 'assistant'; content: TestMessageContent[] }; history?: unknown[]; userId?: string; groupId?: string }) {
+export function testProcessor(id: string, data: { message: { role: 'user' | 'assistant'; content: TestMessageContent[] }; history?: unknown[]; userId?: string; groupId?: string; presetId?: string }) {
   return request.Post<Service.ResponseResult<{ processor: string; type: 'pre' | 'post'; before: unknown; after: unknown; durationMs: number }>>(`/api/processors/${id}/test`, data)
 }
 
@@ -56,4 +56,20 @@ export function downloadProcessorFromCloud(data: { id: string }) {
 
 export function listProcessorsFromCloud(req: Shareable.ListCloudToolDTORequest) {
   return request.Post<Service.ResponseResult<Shareable.PaginationResult<Shareable.ProcessorModel>>>('/api/processors/list-cloud', req)
+}
+
+export interface ProcessorConfigFileResult {
+  filePath: string
+  rawText: string
+  config: any
+  schema?: Record<string, any> | null
+  managedByPlugin?: string | null
+}
+
+export function fetchProcessorConfigFile(id: string) {
+  return request.Get<Service.ResponseResult<ProcessorConfigFileResult>>(`/api/processors/${id}/config`)
+}
+
+export function saveProcessorConfigFile(id: string, data: { rawText?: string; config?: any }) {
+  return request.Post<Service.ResponseResult<{ success: boolean; filePath: string; config: any; rawText: string }>>(`/api/processors/${id}/config`, data)
 }

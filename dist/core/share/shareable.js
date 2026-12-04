@@ -81,10 +81,14 @@ export class ExecutableShareableManager {
                                         instance?.description ||
                                         instanceName;
                                     const now = new Date().toISOString();
+                                    const processorType = this.type === 'processor'
+                                        ? (instance.type === 'pre' ? 'pre' : 'post')
+                                        : undefined;
                                     await this.storage.setItem(instanceName, {
                                         id: instanceName,
                                         name: instanceName,
                                         description,
+                                        ...(processorType ? { type: processorType } : {}),
                                         modelType: 'executable',
                                         code: fileContent,
                                         status: 'enabled',
@@ -99,11 +103,18 @@ export class ExecutableShareableManager {
                                     });
                                     getLogger().info(`Auto-registered ${this.type} '${instanceName}' into database for Web panel visibility`);
                                 }
-                                else if (existing.code !== fileContent) {
-                                    existing.code = fileContent;
-                                    existing.updatedAt = new Date().toISOString();
-                                    await this.storage.setItem(instanceName, existing);
-                                    getLogger().info(`Auto-synced disk changes of ${this.type} '${instanceName}' to storage`);
+                                else {
+                                    const needsTypePatch = this.type === 'processor' && !existing.type;
+                                    if (existing.code !== fileContent || needsTypePatch) {
+                                        existing.code = fileContent;
+                                        if (needsTypePatch) {
+                                            existing.type =
+                                                instance.type === 'pre' ? 'pre' : 'post';
+                                        }
+                                        existing.updatedAt = new Date().toISOString();
+                                        await this.storage.setItem(instanceName, existing);
+                                        getLogger().info(`Auto-synced disk changes of ${this.type} '${instanceName}' to storage`);
+                                    }
                                 }
                             }
                             catch (storageSyncErr) {
