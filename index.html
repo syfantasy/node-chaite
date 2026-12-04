@@ -971,6 +971,7 @@ await ctx.storage.delete('user_level_' + e.userId)</code></pre>
         <li><strong>防刷屏与错误隔离</strong>：批量检索（如 <code>serp</code>）合并至单张合并转发卡片发出；批量图片/截图（如 <code>GetQQAvatar</code>、<code>web_extract</code>）合并为单条多图消息；单条失败独立捕获不中断其余任务，超上限自动截断并提示。</li>
         <li><strong>原生 <code>ask_about_image</code> 批量识图</strong>：支持通过 <code>image_refs</code> 一次并发解析最多 4 张图片（可配置 <code>max_batch_images</code>）并在单次视觉模型调用中对比识别，纵向长图自动切片。</li>
         <li><strong>跨协议贴表情回应（<code>event.react(emojiId, messageId?, set?)</code>）</strong>：<code>ChaiteEvent</code> 与适配器客户端统一提供 <code>react()</code> / <code>setReaction()</code> 抽象，OneBot 映射至 <code>set_msg_emoji_like</code>，ICQQ/云崽桥接层映射至 <code>e.group.setReaction</code>，AI 工具层零协议耦合。</li>
+        <li><strong>处理器独立配置与增强管线（<code>PreProcessor</code> / <code>PostProcessor</code>）</strong>：<code>process(message, context)</code> 显式透传 <code>ChaiteContext</code>（含 <code>presetId</code> / <code>presetName</code>）；独立处理器支持声明 <code>configSchema</code>，通过 <code>GET/POST /api/processors/:id/config</code> 与控制台配置弹窗读写 <code>data/processors_config/&lt;name&gt;.json</code>；后处理器默认仅在最终回复轮次触发（声明 <code>runOnToolCallTurn = true</code> 可在工具调用中间轮触发），测试台支持选择 <code>presetId</code> 模拟预设上下文。</li>
       </ul>
     </div>
   </main>

@@ -551,7 +551,7 @@ Chaite 提供了覆盖大模型调用全生命周期的中间件处理器机制�
 
 ### 1. 前处理器 (`PreProcessor`)
 - **执行时序**：位于消息组装完成之后、发送给模型之前。
-- **签名接口**：`process(message: UserMessage): Promise<UserMessage>`
+- **签名接口**：`process(message: UserMessage, context?: ChaiteContext): Promise<UserMessage>`
 - **典型应用**：
   - 输入安全审查与 Prompt 越狱拦截；
   - 动态注入上下文附加规则与前缀安全约束；
@@ -559,15 +559,17 @@ Chaite 提供了覆盖大模型调用全生命周期的中间件处理器机制�
 
 ### 2. 后处理器 (`PostProcessor`)
 - **执行时序**：位于模型输出生成完成、返回上层协议/用户之前。
-- **签名接口**：`process(message: AssistantMessage): Promise<AssistantMessage>`
+- **签名接口**：`process(message: AssistantMessage, context?: ChaiteContext): Promise<AssistantMessage>`
+- **执行轮次控制**：默认仅在最终回复轮次（无 `toolCalls`）执行，避免在多轮工具调用中间态重复触发；如需拦截中间轮，可在处理器类上显式声明 `runOnToolCallTurn = true`。
 - **典型应用**：
   - 非结构化思维链 `<think>...</think>` 标签过滤清洗；
   - Markdown 换行规范与代码块排版纠正；
   - 敏感词合规清洗与免责水印自动附加。
 
 ### 3. 持久化与运行时调试
-- 处理器单文件自动落盘于 `data/processors/<name>.js`，由 `ProcessorsManager` 统一管理；
-- 提供 `POST /api/processors/:id/test` 实时运行沙箱调试接口，直观比对输入输出及耗时；
+- 处理器单文件自动落盘于 `data/processors/<name>.js`，由 `ProcessorsManager` 统一管理（自动同步磁盘变更并写入 `type: 'pre' | 'post'`）；
+- **独立配置体系**：独立处理器可在类上声明 `configSchema`，通过 `GET/POST /api/processors/:id/config` 与 Web 控制台配置弹窗读写 `data/processors_config/<name>.json`（若已存在 `data/<name>/config.json` 则优先使用）；若由插件统一注册则自动提示跳转插件管理页复用配置；
+- 提供 `POST /api/processors/:id/test` 实时运行沙箱调试接口（支持传入 `presetId` 模拟指定对话预设上下文），直观比对输入输出及耗时；
 - 支持在预设与渠道维度按需挂载处理器 ID 列表（`preProcessorIds` / `postProcessorIds`）。
 
 ### 4. 工具参数命名、批量任务与容错统一规范
