@@ -42,6 +42,8 @@ export interface GroupContextResult {
      * 才会退化为把本轮消息也放进流水，避免整个 `<group_messages>` 块缺失。
      */
     includesCurrentMessage: boolean;
+    /** 若本轮发言者相较于上方流水中的上一次发言修改了群名片，返回附注文本供本轮发言头部展示 */
+    currentSenderCardChangeNote?: string;
 }
 export interface EphemeralGroupMessage {
     seq: number;
@@ -114,10 +116,25 @@ export declare class GroupHistoryBuffer {
     private buffers;
     private hardCapacity;
     private memberMetaCache;
+    getCachedMemberMeta(groupId: string | number, userId: string | number): {
+        card?: string;
+        nickname?: string;
+        cardFetched?: boolean;
+        title?: string;
+        level?: string | number;
+        age?: number;
+        sex?: string;
+    } | undefined;
+    invalidateMemberMeta(groupId: string | number, userId?: string | number): void;
     /**
-     * Fetch member metadata (title, level) via OneBot API with caching
+     * Fetch member metadata (card, nickname, title, level) via OneBot API with caching.
+     * Uses no_cache: true to bypass stale protocol-side local member caches (e.g. cleared group cards)
+     * while bounding request frequency via Chaite's own 5-minute memory TTL cache.
      */
     fetchMemberMeta(groupId: string | number, userId: string | number, onebotClient?: any): Promise<{
+        card?: string;
+        nickname?: string;
+        cardFetched?: boolean;
         title?: string;
         level?: string | number;
         age?: number;
@@ -163,7 +180,7 @@ export declare class GroupHistoryBuffer {
         text: string;
         messageId?: string | number;
         time?: number;
-    }): void;
+    }): string | number | undefined;
     /**
      * Get recent image refs from group history (chronological order)
      */

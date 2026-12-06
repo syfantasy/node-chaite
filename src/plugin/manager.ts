@@ -596,6 +596,9 @@ export class PluginManager {
         }
         return groupHistoryBuffer.getRecentMessages(groupId, limit)
       },
+      appendGroupFlow: (groupId: string | number, data) => {
+        return groupHistoryBuffer.recordCustomMessage(groupId, data)
+      },
       chat: async (event, options) => {
         if (!this.messagePipelineHandler) {
           throw new Error('Chat pipeline handler is not initialized')

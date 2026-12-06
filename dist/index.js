@@ -23,6 +23,7 @@ async function bootstrapOnce() {
     globalThis.mediaRefStore = mediaRefStore;
     globalThis.groupHistoryBuffer = groupHistoryBuffer;
     globalThis.groupMessageRefStore = groupMessageRefStore;
+    globalThis.groupHistoryBuffer = groupHistoryBuffer;
     // 1.1 Register Core Message Pipeline (AI conversation & system commands)
     pluginManager.setMessagePipelineHandler(async (event, chatOptions) => {
         try {
@@ -404,6 +405,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
     // 避免上下文断层或后续群友引用时丢失上下文；
     // 但若群本身已被黑名单封禁或不在群白名单内，则不维护该群的流水。
     const targetGroupId = event.groupId || rawEvent.group_id;
+    let recordedCurrentMessageId = rawEvent.message_id;
     if (targetGroupId) {
         const gid = Number(targetGroupId);
         const isGroupAllowed = !isTargetBanned(gid, 'group', config) &&
@@ -411,16 +413,36 @@ export async function handleMessage(event, storageCtx, chatOptions) {
         if (isGroupAllowed) {
             if (rawEvent.message_type === 'group') {
                 await groupHistoryBuffer.recordMessage(rawEvent, onebotAdapter);
+                // 用校正后的真实群名片同步回 event.sender，避免 <chat_environment> 与本轮发言头继续展示协议端卡住的旧名片
+                const senderUid = event.userId || rawEvent.user_id;
+                if (senderUid && event.sender) {
+                    const freshMeta = groupHistoryBuffer.getCachedMemberMeta(gid, senderUid);
+                    if (freshMeta?.cardFetched) {
+                        event.sender.card = freshMeta.card || '';
+                        if (freshMeta.nickname)
+                            event.sender.nickname = freshMeta.nickname;
+                    }
+                }
             }
-            else if (event.isPoke) {
-                const pokeActionText = event._pokeSummaryText || (event.isSelfPoke
-                    ? '[戳了戳 机器人]'
-                    : `[戳了戳 QQ ${event.targetId || '群友'}]`);
-                groupHistoryBuffer.recordCustomMessage(gid, {
-                    userId: event.userId || rawEvent.operator_id || rawEvent.user_id,
+            else if (event.isPoke && isSelfPoke) {
+                const pokeUid = event.userId || rawEvent.operator_id || rawEvent.user_id;
+                if (pokeUid && onebotAdapter && (!event.sender?.nickname && !event.sender?.card)) {
+                    const meta = await groupHistoryBuffer.fetchMemberMeta(gid, pokeUid, onebotAdapter).catch(() => undefined);
+                    if (meta && event.sender) {
+                        if (meta.nickname)
+                            event.sender.nickname = meta.nickname;
+                        if (meta.cardFetched)
+                            event.sender.card = meta.card || '';
+                    }
+                }
+                const pokeActionText = event._pokeSummaryText || '[戳了你一下]';
+                const pokeMsgId = event.messageId || `poke_${Date.now()}_${pokeUid || 'u'}`;
+                recordedCurrentMessageId = groupHistoryBuffer.recordCustomMessage(gid, {
+                    userId: pokeUid,
                     nickname: event.sender?.nickname || '',
                     card: event.sender?.card || '',
                     text: pokeActionText,
+                    messageId: pokeMsgId,
                 });
             }
         }
@@ -476,16 +498,17 @@ export async function handleMessage(event, storageCtx, chatOptions) {
     // （如 chatgpt-plugin）通过 GET /api/bridge/commands 获取同一张表来决定
     // 转发哪些消息，宿主侧不再各自硬编码指令。
     const cmdPrefix = (config.chat.commandPrefix || '#').trim();
+    const pokeInputText = event._pokeSummaryText || '[戳了你一下]';
     const currentText = chatOptions?.input !== undefined
         ? String(chatOptions.input).trim()
         : (event.isPoke
-            ? '[戳了你一下]'
+            ? pokeInputText
             : (event.text || cleanText || '').trim());
     if (chatOptions?.input !== undefined) {
         userMessage.content = [{ type: 'text', text: String(chatOptions.input) }];
     }
     else if (event.isPoke) {
-        userMessage.content = [{ type: 'text', text: '[戳了你一下]' }];
+        userMessage.content = [{ type: 'text', text: pokeInputText }];
     }
     const masterUsers = effectiveMasters.map(Number);
     const isMaster = effectiveMasters.length === 0 || masterUsers.includes(Number(event.userId));
@@ -1231,7 +1254,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         // 流水行保留流动序号（[#N 12:36]）：普通对话与伪人模式结构完全一致，
                         // 且序号供虚拟短引用定位
                         includeSeqIndex: true,
-                    }, rawEvent.message_id, onebotAdapter);
+                    }, recordedCurrentMessageId, onebotAdapter);
                     if (groupContextResult) {
                         const { membersBlock, messagesBlock, recentImageRefs } = groupContextResult;
                         if (!messagesBlock && config.logging?.enabled !== false) {
@@ -1406,7 +1429,8 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         //   · 伪人模式：[#N HH:mm] ... —— 依赖流水序号做短引用定位，保持不变。
                         const currentSeq = (groupContextResult?.messageCount || 0) + 1;
                         const seqPrefix = isBym ? `#${currentSeq} ` : '';
-                        const speakerHeader = `[${seqPrefix}${currentMsgTime}] ${speakerName}${badgeStr}: ${callerQuotePrefix}`;
+                        const curCardChangeNote = groupContextResult?.currentSenderCardChangeNote || '';
+                        const speakerHeader = `[${seqPrefix}${currentMsgTime}] ${speakerName}${badgeStr}${curCardChangeNote}: ${callerQuotePrefix}`;
                         // 流水里已经带上本轮消息（缓冲池里没有别的发言）时，末尾不再重复一次带头部的同一句
                         const tailHeader = groupContextResult?.includesCurrentMessage ? '' : speakerHeader;
                         // 注册当前消息至短期虚拟引用池，便于后续多轮对话或工具通过序号精准定位

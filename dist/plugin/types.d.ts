@@ -150,6 +150,16 @@ export interface PluginContext {
     readonly services: Map<string, any>;
     registerSkill: (skill: PluginSkillDefinition) => void;
     getGroupHistory: (groupId: string | number, limit?: number, formatted?: boolean) => any;
+    /** 向指定群聊流水末尾追加一条自定义记录（仅允许末尾追加，不改写历史以保持 Prompt Cache 稳定） */
+    appendGroupFlow?: (groupId: string | number, data: {
+        userId?: string | number;
+        nickname?: string;
+        card?: string;
+        role?: string;
+        text: string;
+        messageId?: string | number;
+        time?: number;
+    }) => string | number | undefined;
     chat: (event: ChaiteEvent, options?: ChatExecutionOptions) => Promise<any>;
     hooks: PluginHooks;
 }

@@ -48,6 +48,8 @@ export interface GroupContextResult {
    * 才会退化为把本轮消息也放进流水，避免整个 `<group_messages>` 块缺失。
    */
   includesCurrentMessage: boolean
+  /** 若本轮发言者相较于上方流水中的上一次发言修改了群名片，返回附注文本供本轮发言头部展示 */
+  currentSenderCardChangeNote?: string
 }
 
 export interface EphemeralGroupMessage {
@@ -359,6 +361,17 @@ function quoteStr(val?: string | number): string {
   return JSON.stringify(str)
 }
 
+function normalizeCardText(card?: string): string {
+  return (card || '').replace(/[\s\u3000]+/g, ' ').trim()
+}
+
+function formatCardChangeNote(prevCard: string, nextCard: string): string {
+  if (prevCard === nextCard) return ''
+  if (prevCard && nextCard) return ` (群名片已从"${prevCard}"改为"${nextCard}")`
+  if (prevCard && !nextCard) return ` (已清空群名片"${prevCard}"，恢复为昵称)`
+  return ` (已将群名片设为"${nextCard}")`
+}
+
 export class GroupHistoryBuffer {
   // groupId -> array of messages
   private buffers = new Map<string, BufferedMessage[]>()
@@ -366,17 +379,81 @@ export class GroupHistoryBuffer {
   // Keep a maximum buffer depth per group to prevent memory leak
   private hardCapacity = 300
 
-  // groupId:userId -> member metadata (title, level, etc.)
-  private memberMetaCache = new Map<string, { title?: string; level?: string | number; age?: number; sex?: string; expire: number }>()
+  // groupId:userId -> member metadata (card, nickname, title, level, etc.)
+  private memberMetaCache = new Map<
+    string,
+    {
+      card?: string
+      nickname?: string
+      cardFetched?: boolean
+      title?: string
+      level?: string | number
+      age?: number
+      sex?: string
+      expire: number
+    }
+  >()
+
+  getCachedMemberMeta(
+    groupId: string | number,
+    userId: string | number
+  ): {
+    card?: string
+    nickname?: string
+    cardFetched?: boolean
+    title?: string
+    level?: string | number
+    age?: number
+    sex?: string
+  } | undefined {
+    const key = `${String(groupId)}:${String(userId)}`
+    const cached = this.memberMetaCache.get(key)
+    if (cached && Date.now() < cached.expire) {
+      return {
+        card: cached.card,
+        nickname: cached.nickname,
+        cardFetched: cached.cardFetched,
+        title: cached.title,
+        level: cached.level,
+        age: cached.age,
+        sex: cached.sex,
+      }
+    }
+    return undefined
+  }
+
+  invalidateMemberMeta(groupId: string | number, userId?: string | number): void {
+    const gid = String(groupId)
+    if (userId !== undefined && userId !== null && String(userId) !== '') {
+      this.memberMetaCache.delete(`${gid}:${String(userId)}`)
+      return
+    }
+    const prefix = `${gid}:`
+    for (const key of this.memberMetaCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.memberMetaCache.delete(key)
+      }
+    }
+  }
 
   /**
-   * Fetch member metadata (title, level) via OneBot API with caching
+   * Fetch member metadata (card, nickname, title, level) via OneBot API with caching.
+   * Uses no_cache: true to bypass stale protocol-side local member caches (e.g. cleared group cards)
+   * while bounding request frequency via Chaite's own 5-minute memory TTL cache.
    */
   async fetchMemberMeta(
     groupId: string | number,
     userId: string | number,
     onebotClient?: any
-  ): Promise<{ title?: string; level?: string | number; age?: number; sex?: string }> {
+  ): Promise<{
+    card?: string
+    nickname?: string
+    cardFetched?: boolean
+    title?: string
+    level?: string | number
+    age?: number
+    sex?: string
+  }> {
     const gid = String(groupId)
     const uid = String(userId)
     if (uid === 'bot' || !uid || isNaN(Number(uid))) return {}
@@ -384,7 +461,15 @@ export class GroupHistoryBuffer {
     const key = `${gid}:${uid}`
     const cached = this.memberMetaCache.get(key)
     if (cached && Date.now() < cached.expire) {
-      return { title: cached.title, level: cached.level, age: cached.age, sex: cached.sex }
+      return {
+        card: cached.card,
+        nickname: cached.nickname,
+        cardFetched: cached.cardFetched,
+        title: cached.title,
+        level: cached.level,
+        age: cached.age,
+        sex: cached.sex,
+      }
     }
 
     const caller = onebotClient?.callAction || onebotClient?.callApi
@@ -394,21 +479,27 @@ export class GroupHistoryBuffer {
       const res = await caller.call(onebotClient, 'get_group_member_info', {
         group_id: Number(gid),
         user_id: Number(uid),
-        no_cache: false,
+        no_cache: true,
       })
       if (res?.data) {
+        const hasCardField = typeof res.data.card === 'string'
+        const card = hasCardField ? (res.data.card || undefined) : undefined
+        const nickname = typeof res.data.nickname === 'string' && res.data.nickname ? res.data.nickname : undefined
         const title = res.data.title || undefined
         const level = res.data.level || res.data.qq_level || undefined
         const age = res.data.age !== undefined && res.data.age !== null ? Number(res.data.age) : undefined
         const sex = res.data.sex || undefined
         this.memberMetaCache.set(key, {
+          card,
+          nickname,
+          cardFetched: hasCardField,
           title,
           level,
           age,
           sex,
-          expire: Date.now() + 30 * 60 * 1000, // 30 minutes cache
+          expire: Date.now() + 5 * 60 * 1000, // 5 minutes cache
         })
-        return { title, level, age, sex }
+        return { card, nickname, cardFetched: hasCardField, title, level, age, sex }
       }
     } catch {}
 
@@ -581,27 +672,11 @@ export class GroupHistoryBuffer {
     const tokens = estimateTokens(messageText)
 
     const sender: any = event.sender || {}
-    const buffered: BufferedMessage = {
-      messageId: event.message_id || event.real_id || Date.now(),
-      rawTime: event.time || Math.floor(Date.now() / 1000),
-      timeStr,
-      userId: String(event.user_id || sender.user_id || 'unknown'),
-      nickname: sender.nickname || '',
-      card: sender.card || undefined,
-      role: sender.role || undefined,
-      title: sender.title || undefined,
-      level: sender.level || undefined,
-      text: messageText,
-      tokens,
-      imageRefs: imageRefs.length > 0 ? imageRefs : undefined,
-      replyMsgId,
-      quotedPrefix,
-    }
-
+    const uidStr = String(event.user_id || sender.user_id || 'unknown')
     const rawMsgId = (event as any).message_id ?? (event as any).real_id
-    buffered.dedupeKey = rawMsgId !== undefined && rawMsgId !== null && String(rawMsgId) !== ''
+    const dedupeKey = rawMsgId !== undefined && rawMsgId !== null && String(rawMsgId) !== ''
       ? `id:${String(rawMsgId)}`
-      : `fp:${buffered.userId}|${buffered.rawTime}|${messageText.slice(0, 80)}`
+      : `fp:${uidStr}|${event.time || Math.floor(Date.now() / 1000)}|${messageText.slice(0, 80)}`
 
     let list = this.buffers.get(groupId)
     if (!list) {
@@ -610,17 +685,43 @@ export class GroupHistoryBuffer {
     }
 
     // 同一条消息可能从 bridge/record 与 handleMessage 两条路径各进来一次
-    if (list.some((m) => m.dedupeKey === buffered.dedupeKey)) {
+    if (list.some((m) => m.dedupeKey === dedupeKey)) {
       return
+    }
+
+    // 通过带 5 分钟 TTL 的 no_cache:true 成员信息校正群名片，绕过协议端清空名片后卡旧缓存的问题
+    let memberMeta = this.getCachedMemberMeta(groupId, uidStr)
+    if (!memberMeta && event.user_id && onebotClient) {
+      memberMeta = await this.fetchMemberMeta(groupId, event.user_id, onebotClient).catch(() => undefined)
+    }
+
+    const effectiveCard = memberMeta?.cardFetched
+      ? (memberMeta.card || undefined)
+      : (sender.card || undefined)
+    const effectiveNickname = (memberMeta?.cardFetched && memberMeta.nickname)
+      ? memberMeta.nickname
+      : (sender.nickname || '')
+
+    const buffered: BufferedMessage = {
+      messageId: event.message_id || event.real_id || Date.now(),
+      dedupeKey,
+      rawTime: event.time || Math.floor(Date.now() / 1000),
+      timeStr,
+      userId: uidStr,
+      nickname: effectiveNickname,
+      card: effectiveCard,
+      role: sender.role || undefined,
+      title: memberMeta?.title || sender.title || undefined,
+      level: memberMeta?.level || sender.level || undefined,
+      text: messageText,
+      tokens,
+      imageRefs: imageRefs.length > 0 ? imageRefs : undefined,
+      replyMsgId,
+      quotedPrefix,
     }
 
     list.push(buffered)
     this.pinMessageRefs(buffered)
-
-    // Pre-warm member metadata cache asynchronously
-    if (event.user_id && onebotClient) {
-      this.fetchMemberMeta(groupId, event.user_id, onebotClient).catch(() => {})
-    }
 
     // Hard ceiling safety
     if (list.length > this.hardCapacity) {
@@ -956,14 +1057,17 @@ export class GroupHistoryBuffer {
       }
     >()
 
-    const registerMember = (m: {
-      userId: string | number
-      card?: string
-      nickname?: string
-      role?: string
-      title?: string
-      level?: string | number
-    }) => {
+    const registerMember = (
+      m: {
+        userId: string | number
+        card?: string
+        nickname?: string
+        role?: string
+        title?: string
+        level?: string | number
+      },
+      isAuthoritative: boolean = true
+    ) => {
       const uidStr = String(m.userId)
       if (!uidStr || uidStr === 'unknown') return
       const isMaster = masterUsers.has(uidStr)
@@ -994,15 +1098,19 @@ export class GroupHistoryBuffer {
         roleTitle = '群管'
       }
 
-      const displayName = getSafeSpeakerName(m.card, m.nickname, m.userId)
-      const meta = this.memberMetaCache.get(`${gid}:${uidStr}`)
+      const meta = this.getCachedMemberMeta(gid, uidStr)
+      const resolvedCard = isAuthoritative
+        ? (m.card || undefined)
+        : (meta?.cardFetched ? (meta.card || undefined) : (m.card || undefined))
+      const resolvedNickname = m.nickname || (meta?.cardFetched ? meta.nickname : '') || ''
+      const displayName = getSafeSpeakerName(resolvedCard, resolvedNickname, m.userId)
 
       if (!memberMap.has(uidStr)) {
         memberMap.set(uidStr, {
           userId: uidStr,
           displayName,
-          card: m.card,
-          nickname: m.nickname || '',
+          card: resolvedCard,
+          nickname: resolvedNickname,
           roleBadge,
           roleTitle,
           title: meta?.title || m.title,
@@ -1012,11 +1120,22 @@ export class GroupHistoryBuffer {
         })
       } else {
         const existing = memberMap.get(uidStr)!
-        if (!existing.card && m.card) {
-          existing.card = m.card
-          existing.displayName = getSafeSpeakerName(m.card, existing.nickname, uidStr)
+        // 按时间顺序以最新消息为准（含清空群名片为 undefined 的情形，避免历史旧名片反覆写）
+        if (isAuthoritative) {
+          existing.card = resolvedCard
+          if (resolvedNickname) existing.nickname = resolvedNickname
+          existing.displayName = getSafeSpeakerName(existing.card, existing.nickname, uidStr)
+        } else if (meta?.cardFetched) {
+          existing.card = meta.card || undefined
+          if (meta.nickname) existing.nickname = meta.nickname
+          existing.displayName = getSafeSpeakerName(existing.card, existing.nickname, uidStr)
+        } else {
+          if (!existing.nickname && resolvedNickname) existing.nickname = resolvedNickname
         }
-        if (!existing.nickname && m.nickname) existing.nickname = m.nickname
+        if (roleBadge) {
+          existing.roleBadge = roleBadge
+          existing.roleTitle = roleTitle
+        }
         if (meta?.title) existing.title = meta.title
         else if (!existing.title && m.title) existing.title = m.title
         if (meta?.level) existing.level = meta.level
@@ -1026,13 +1145,23 @@ export class GroupHistoryBuffer {
       }
     }
 
-    // Always register currentSender first so model always knows who is asking right now
-    if (options.currentSender) {
-      registerMember(options.currentSender)
+    // 先按时间从旧到新登记流水成员，确保花名册反映每个人在窗口内的最新名片
+    for (const msg of effectiveSlice) {
+      const hasIdentity = Boolean(msg.nickname || msg.card)
+      registerMember(msg, hasIdentity)
     }
 
-    for (const msg of effectiveSlice) {
-      registerMember(msg)
+    // 最后登记本轮发言者，确保其最新名片（含刚清空名片的情况）优先级最高
+    if (options.currentSender) {
+      const curMeta = this.getCachedMemberMeta(gid, options.currentSender.userId)
+      registerMember(
+        {
+          ...options.currentSender,
+          card: curMeta?.cardFetched ? (curMeta.card || undefined) : options.currentSender.card,
+          nickname: (curMeta?.cardFetched && curMeta.nickname) ? curMeta.nickname : options.currentSender.nickname,
+        },
+        true
+      )
     }
 
     if (memberMap.size === 0 && effectiveSlice.length === 0) {
@@ -1074,6 +1203,8 @@ export class GroupHistoryBuffer {
 
     // 统计展示名称首次归属，按时间顺序仅对后出现的同名不同人加注 QQ 消歧，避免回溯改写历史行破坏 Prompt Cache
     const seenSpeakerNames = new Map<string, string>()
+    // 顺序追踪每个群友上一次在流水中出现时的群名片，仅在改名片后的首次发言行附注，绝不回改历史行
+    const lastSeenCardByUser = new Map<string, string>()
 
     const ephemeralList: EphemeralGroupMessage[] = []
     for (let idx = 0; idx < effectiveSlice.length; idx++) {
@@ -1094,6 +1225,25 @@ export class GroupHistoryBuffer {
         }
       }
       const badgeStr = userMeta?.roleBadge ? ` ${userMeta.roleBadge}` : ''
+
+      let cardChangeNote = ''
+      const isTrackableMember =
+        Boolean(msg.userId) &&
+        msg.userId !== 'bot' &&
+        msg.userId !== 'action' &&
+        msg.userId !== botUin &&
+        msg.role !== 'bot' &&
+        Boolean(msg.nickname || msg.card)
+      if (isTrackableMember) {
+        const normCard = normalizeCardText(msg.card)
+        if (lastSeenCardByUser.has(msg.userId)) {
+          const prevCard = lastSeenCardByUser.get(msg.userId)!
+          if (prevCard !== normCard) {
+            cardChangeNote = formatCardChangeNote(prevCard, normCard)
+          }
+        }
+        lastSeenCardByUser.set(msg.userId, normCard)
+      }
 
       const seq = idx + 1
       ephemeralList.push({
@@ -1136,7 +1286,7 @@ export class GroupHistoryBuffer {
       // Keep single line per message, escaping inner linebreaks if necessary
       const inlineText = msg.text.replace(/\r\n|\r|\n/g, ' ')
       const seqPrefix = includeSeqIndex ? `#${seq} ` : ''
-      let formattedMsgLine = `[${seqPrefix}${msg.timeStr}] ${speakerName}${badgeStr}: ${replyPrefixStr}${inlineText}`
+      let formattedMsgLine = `[${seqPrefix}${msg.timeStr}] ${speakerName}${badgeStr}${cardChangeNote}: ${replyPrefixStr}${inlineText}`
       if (typeof options.transformFlowItem === 'function') {
         try {
           formattedMsgLine = options.transformFlowItem(msg, formattedMsgLine) || formattedMsgLine
@@ -1160,6 +1310,17 @@ export class GroupHistoryBuffer {
     if (messagesBlock) fullParts.push(messagesBlock)
     if (membersBlock) fullParts.push(membersBlock)
 
+    let currentSenderCardChangeNote: string | undefined = undefined
+    if (!includesCurrentMessage && options.currentSender?.userId) {
+      const curUid = String(options.currentSender.userId)
+      if (lastSeenCardByUser.has(curUid)) {
+        const curMeta = this.getCachedMemberMeta(gid, curUid)
+        const curCardRaw = curMeta?.cardFetched ? curMeta.card : options.currentSender.card
+        const note = formatCardChangeNote(lastSeenCardByUser.get(curUid)!, normalizeCardText(curCardRaw))
+        if (note) currentSenderCardChangeNote = note
+      }
+    }
+
     return {
       membersBlock,
       messagesBlock,
@@ -1168,6 +1329,7 @@ export class GroupHistoryBuffer {
       messageCount: effectiveSlice.length,
       estimatedTokens: totalTokens,
       includesCurrentMessage,
+      currentSenderCardChangeNote,
     }
   }
 
@@ -1231,9 +1393,43 @@ export class GroupHistoryBuffer {
       messageId?: string | number
       time?: number
     }
-  ): void {
-    if (!data.text?.trim()) return
+  ): string | number | undefined {
+    if (!data.text?.trim()) return undefined
     const gid = String(groupId)
+    const uidStr = String(data.userId || 'action')
+
+    let list = this.buffers.get(gid)
+    if (!list) {
+      list = []
+      this.buffers.set(gid, list)
+    }
+
+    const msgId = data.messageId ?? `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+    const dedupeKey = `id:${String(msgId)}`
+    if (list.some((m) => m.dedupeKey === dedupeKey || String(m.messageId) === String(msgId))) {
+      return msgId
+    }
+
+    // 若调用方未带昵称/名片（例如戳一戳 notice 事件），自动从缓存或该群近期流水补齐
+    let resolvedNickname = data.nickname || ''
+    let resolvedCard: string | undefined = data.card || undefined
+    if (!resolvedNickname && !resolvedCard && uidStr !== 'action' && uidStr !== 'bot') {
+      const cached = this.getCachedMemberMeta(gid, uidStr)
+      if (cached) {
+        resolvedNickname = cached.nickname || ''
+        resolvedCard = cached.card || undefined
+      }
+      if (!resolvedNickname && !resolvedCard) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].userId === uidStr && (list[i].nickname || list[i].card)) {
+            resolvedNickname = list[i].nickname || ''
+            resolvedCard = list[i].card || undefined
+            break
+          }
+        }
+      }
+    }
+
     const date = data.time ? new Date(data.time * 1000) : new Date()
     const timeStr = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai',
@@ -1244,26 +1440,26 @@ export class GroupHistoryBuffer {
     const tokens = estimateTokens(data.text)
 
     const buffered: BufferedMessage = {
-      messageId: data.messageId || Date.now(),
+      messageId: msgId,
+      dedupeKey,
       rawTime: data.time || Math.floor(Date.now() / 1000),
       timeStr,
-      userId: String(data.userId || 'action'),
-      nickname: data.nickname || '',
-      card: data.card || '',
+      userId: uidStr,
+      nickname: resolvedNickname,
+      card: resolvedCard,
       role: data.role || 'member',
       text: data.text.trim(),
       tokens,
     }
 
-    let list = this.buffers.get(gid)
-    if (!list) {
-      list = []
-      this.buffers.set(gid, list)
-    }
     list.push(buffered)
     if (list.length > this.hardCapacity) {
-      list.splice(0, list.length - this.hardCapacity)
+      const removed = list.splice(0, list.length - this.hardCapacity)
+      for (const m of removed) {
+        this.unpinMessageRefs(m)
+      }
     }
+    return msgId
   }
 
   /**

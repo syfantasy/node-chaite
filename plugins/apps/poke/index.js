@@ -98,6 +98,27 @@ export default async function setup(ctx) {
       if (typeof latestEvent.reply === 'function') {
         await latestEvent.reply(replyText)
       }
+      // 固定词库模式下也通过受控只追加接口将触发机器人的戳与回复记入群聊流水
+      if (latestEvent.groupId && typeof ctx.appendGroupFlow === 'function') {
+        const appCfg = globalThis.chaiteConfig || ctx.getAppConfig?.()
+        const adapter = ctx.getAdapter?.('onebot') || latestEvent.client
+        const botUin = adapter?.getSelfId ? adapter.getSelfId() : appCfg?.onebot?.botUin
+        ctx.appendGroupFlow(latestEvent.groupId, {
+          userId: latestEvent.userId || latestEvent.operatorId,
+          nickname: latestEvent.sender?.nickname || '',
+          card: latestEvent.sender?.card || '',
+          text: summaryText,
+        })
+        if (replyText) {
+          ctx.appendGroupFlow(latestEvent.groupId, {
+            userId: botUin || 'bot',
+            nickname: 'Bot',
+            card: 'Bot',
+            role: 'bot',
+            text: replyText,
+          })
+        }
+      }
     } catch (err) {
       logger.error('处理戳一戳响应失败:', err)
     } finally {
