@@ -1390,10 +1390,11 @@ export async function handleMessage(
             // 2. 将提问者当前轮次直接发送的图片加入待发送列表
             if (isVisual && currentImages.length > 0) {
               for (const img of currentImages) {
+                const refTag = img.ref ? ` [图片 ref:${img.ref}]` : ''
                 visualAttachments.push({
                   seq: visualAttachments.length + 1,
-                  desc: '当前提问者最新发送的图片',
-                  detail: '对应当前提问者最新发送的图片',
+                  desc: `当前提问者最新发送的图片${refTag}`,
+                  detail: `对应当前提问者最新发送的图片${refTag}`,
                   mimeType: img.mimeType || 'image/jpeg',
                   base64: img.image,
                 })
@@ -1550,7 +1551,7 @@ export async function handleMessage(
               card: event.sender?.card,
               role: event.sender?.role,
               text: currentText,
-              imageRefs: [],
+              imageRefs: currentImages.map((img: any) => img.ref).filter(Boolean),
             })
 
             const firstTextIndex = originalUserParts.findIndex((p: any) => p.type === 'text')
@@ -1579,7 +1580,7 @@ export async function handleMessage(
             installPrependContext(contextParts, visualParts)
           }
         } else {
-          // 未启用群聊历史上下文时，直接注入记忆与基础会话环境
+          // 未启用群聊历史上下文时，直接注入记忆、基础会话环境与当前轮次附图
           if (isMemoryEnabled && memoryBlock) {
             contextParts.push({
               type: 'text',
@@ -1587,15 +1588,42 @@ export async function handleMessage(
             })
           }
           contextParts.push(envPart)
+          const visualParts: (TextContent | ImageContent)[] = []
+          if (isVisual && currentImages.length > 0) {
+            currentImages.forEach((img: any, i: number) => {
+              const refTag = img.ref ? ` [图片 ref:${img.ref}]` : ''
+              visualParts.push({
+                type: 'text',
+                text: `【下方附图 ${i + 1} 对应 当前提问者最新发送的图片${refTag}】：\n`,
+              })
+              visualParts.push({
+                type: 'image',
+                mimeType: img.mimeType || 'image/jpeg',
+                image: img.image,
+              } as ImageContent)
+            })
+          }
           // 同上：注入块置顶，且不落库
-          installPrependContext(contextParts)
+          installPrependContext(contextParts, visualParts)
         }
       } catch (err: any) {
         console.warn('[Runner] Failed to build group context:', err?.message || err)
       }
     } else if (!event.isGroup) {
       if (isVisual && currentImages.length > 0) {
-        userMessage.content.push(...currentImages)
+        for (const img of currentImages) {
+          if (img.ref) {
+            userMessage.content.push({
+              type: 'text',
+              text: `[图片 ref:${img.ref}]`,
+            } as TextContent)
+          }
+          userMessage.content.push({
+            type: 'image',
+            mimeType: img.mimeType || 'image/jpeg',
+            image: img.image,
+          } as ImageContent)
+        }
       }
       if (isMemoryEnabled && memoryBlock) {
         userMessage.content.unshift({

@@ -597,8 +597,15 @@ export async function oneBotToUserMessage(
     const refId = (rawTarget || `img_${idx}`).slice(-8)
 
     if (idx < recentStartIndex) {
-      // Exceeded recent image cap -> downgrade to placeholder
-      rawText += ` [图片 ref:${refId}（历史图片已转为引用）] `
+      // Exceeded recent image cap -> register ref and downgrade to placeholder
+      const downgradedRef = mediaRefStore.saveImage({
+        url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
+        file: seg.data?.file,
+        groupId: event.group_id,
+        senderId: event.user_id,
+        messageId: event.message_id,
+      })
+      rawText += ` [图片 ref:${downgradedRef}（历史图片已转为引用）] `
       continue
     }
 
@@ -671,14 +678,8 @@ export async function oneBotToUserMessage(
     }
 
     const base64 = buf.toString('base64')
-    contents.push({
-      type: 'image',
-      image: base64,
-      mimeType: finalMime,
-    })
-
-    // 同时注册并持久缓存到 refStore 中，供群聊流水后续无缝引用
-    mediaRefStore.saveImage({
+    // 同时注册并持久缓存到 refStore 中，并将 ref 附着到图片块供当前轮次视觉锚定与工具调用传参
+    const savedRef = mediaRefStore.saveImage({
       url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
       file: seg.data?.file,
       base64,
@@ -687,6 +688,13 @@ export async function oneBotToUserMessage(
       senderId: event.user_id,
       messageId: event.message_id,
     })
+
+    contents.push({
+      type: 'image',
+      image: base64,
+      mimeType: finalMime,
+      ref: savedRef,
+    } as any)
   }
 
   let cleanText = rawText.trim()
