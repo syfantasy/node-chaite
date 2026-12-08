@@ -260,20 +260,34 @@ class MediaRefStore {
     const item = this.get(ref)
     if (!item) return null
 
+    const caller = onebotClient
+      ? (onebotClient.callAction ? onebotClient.callAction.bind(onebotClient) : (onebotClient.send ? onebotClient.send.bind(onebotClient) : null))
+      : null
+
+    const normalizeLocalPath = (raw?: string): string | undefined => {
+      if (!raw || typeof raw !== 'string') return undefined
+      if (raw.startsWith('file://')) return raw.slice(7)
+      return raw
+    }
+
     if (item.type === 'video') {
       const v = item as VideoRefData
       let url = v.url
       if (!url && v.file?.startsWith('http')) {
         url = v.file
       }
-      if (!url && onebotClient && v.file) {
+      const localPath = normalizeLocalPath(v.file)
+      if (!url && localPath && (v.file?.startsWith('file://') || fs.existsSync(localPath))) {
+        return { file: localPath, name: v.name, ext: v.ext }
+      }
+      if (!url && caller && v.file) {
         try {
-          const res = await onebotClient.send('get_file', { file_id: v.file })
+          const res = await caller('get_file', { file_id: v.file })
           if (res?.data?.url) url = res.data.url
-          else if (res?.data?.file) return { file: res.data.file, name: v.name, ext: v.ext }
+          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), name: v.name, ext: v.ext }
         } catch {}
       }
-      return { url, file: v.file, name: v.name, ext: v.ext }
+      return { url, file: localPath, name: v.name, ext: v.ext }
     }
 
     if (item.type === 'file') {
@@ -282,20 +296,51 @@ class MediaRefStore {
       if (!url && f.file?.startsWith('http')) {
         url = f.file
       }
-      if (!url && onebotClient && (f.fileId || f.file)) {
+      const localPath = normalizeLocalPath(f.file)
+      if (!url && localPath && (f.file?.startsWith('file://') || fs.existsSync(localPath))) {
+        return { file: localPath, name: f.name, ext: f.ext }
+      }
+      if (!url && caller && (f.fileId || f.file)) {
         try {
           if (f.groupId && f.fileId) {
-            const res = await onebotClient.send('get_group_file_url', { group_id: f.groupId, file_id: f.fileId })
+            const res = await caller('get_group_file_url', { group_id: f.groupId, file_id: f.fileId })
             if (res?.data?.url) url = res.data.url
           }
           if (!url) {
-            const res = await onebotClient.send('get_file', { file_id: f.fileId || f.file })
+            const res = await caller('get_file', { file_id: f.fileId || f.file })
             if (res?.data?.url) url = res.data.url
-            else if (res?.data?.file) return { file: res.data.file, name: f.name, ext: f.ext }
+            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), name: f.name, ext: f.ext }
           }
         } catch {}
       }
-      return { url, file: f.file, name: f.name, ext: f.ext }
+      return { url, file: localPath, name: f.name, ext: f.ext }
+    }
+
+    if (item.type === 'voice') {
+      const vc = item as VoiceRefData
+      let url = vc.url
+      if (!url && vc.file?.startsWith('http')) {
+        url = vc.file
+      }
+      const localPath = normalizeLocalPath(vc.file)
+      if (!url && localPath && (vc.file?.startsWith('file://') || fs.existsSync(localPath))) {
+        return { file: localPath, ext: 'amr' }
+      }
+      if (!url && caller && vc.file) {
+        try {
+          const res = await caller('get_record', { file: vc.file, out_format: 'mp3' })
+          if (res?.data?.url) url = res.data.url
+          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), ext: 'mp3' }
+        } catch {}
+        if (!url) {
+          try {
+            const res = await caller('get_file', { file_id: vc.file })
+            if (res?.data?.url) url = res.data.url
+            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file) }
+          } catch {}
+        }
+      }
+      return { url, file: localPath }
     }
 
     return null
@@ -333,6 +378,11 @@ class MediaRefStore {
     // Return cached base64 directly
     if (isRaw && imgData.rawBase64 && imgData.rawMimeType) {
       return { base64: imgData.rawBase64, mimeType: imgData.rawMimeType }
+    }
+    // Pure in-memory images (saved via saveImage(Buffer / { base64 }) without remote url/file)
+    // store their original bytes in imgData.base64; return directly when raw is requested
+    if (isRaw && !imgData.url && !imgData.file && imgData.base64 && imgData.mimeType) {
+      return { base64: imgData.base64, mimeType: imgData.mimeType }
     }
     if (!isRaw && !isCustomResize && imgData.base64 && imgData.mimeType) {
       return { base64: imgData.base64, mimeType: imgData.mimeType }
@@ -376,6 +426,12 @@ class MediaRefStore {
       } catch (err: any) {
         console.warn(`[RefStore] Failed to get image via OneBot get_image for file ${imgData.file}:`, err?.message || err)
       }
+    }
+
+    // 2.5. Fallback to cached in-memory base64 (for locally-generated images during custom resize, or expired remote URLs)
+    if (!rawBuffer && (imgData.rawBase64 || imgData.base64)) {
+      rawBuffer = Buffer.from((imgData.rawBase64 || imgData.base64)!, 'base64')
+      detectedMime = imgData.rawMimeType || imgData.mimeType || detectSupportedImageMime(rawBuffer) || 'image/png'
     }
 
     if (!rawBuffer) return null
