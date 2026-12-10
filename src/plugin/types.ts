@@ -198,6 +198,10 @@ export interface PluginContext {
   getService: <T = any>(name: string) => T | undefined
   registerRenderer: (renderer: RendererService) => void
   render: (options: RenderOptions) => Promise<Buffer | string>
+  /** 注册自定义长期记忆提供者（SPI）；插件卸载或禁用时会自动注销并回退至内置记忆 */
+  registerMemoryProvider: (provider: any, setAsActive?: boolean) => void
+  /** 获取核心记忆管理器实例（用于切换/查询当前生效的 MemoryProvider） */
+  getMemoryManager: () => any
   readonly services: Map<string, any>
   registerSkill: (skill: PluginSkillDefinition) => void
   getGroupHistory: (groupId: string | number, limit?: number, formatted?: boolean) => any

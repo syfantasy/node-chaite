@@ -3,6 +3,7 @@ import type { Tool } from '../types/tools.js'
 import {
   MEMORY_LIMITS,
   MemoryFilter,
+  MemoryInjectOptions,
   MemoryInput,
   MemoryProvider,
   MemoryRecord,
@@ -22,7 +23,7 @@ export class DefaultMemoryProvider implements MemoryProvider {
 
   async injectContext(
     context: ChaiteContext,
-    options?: { groupId?: string; userId?: string }
+    options?: MemoryInjectOptions
   ): Promise<string | undefined> {
     const event = context.getEvent() as any
     const gid = options?.groupId || (event?.group_id ? String(event.group_id) : (event?.group?.group_id ? String(event.group.group_id) : undefined))
@@ -53,6 +54,39 @@ export class DefaultMemoryProvider implements MemoryProvider {
           for (const m of groupUserMems) {
             lines.push(`- [${m.key}] ${m.content} (重要度: ${m.importance})`)
           }
+        }
+      }
+
+      // 2.5 可选：附带注入其他近期活跃/被提及群友的核心记忆（默认不启用，供自主发言等场景按需传入）
+      if (Array.isArray(options?.extraUsers) && options.extraUsers.length > 0) {
+        const seen = new Set<string>(uid ? [String(uid)] : [])
+        const extraBlocks: string[] = []
+        for (const extra of options.extraUsers) {
+          const eUid = extra?.userId ? String(extra.userId) : ''
+          if (!eUid || seen.has(eUid)) continue
+          seen.add(eUid)
+          const maxItems = Math.max(1, Math.min(extra.maxItems ?? 3, MEMORY_LIMITS.group_user))
+          const minImportance = extra.minImportance ?? 60
+          const mems = (await this.storage.getMemories({
+            scope: 'group_user',
+            groupId: gid,
+            userId: eUid,
+            limit: MEMORY_LIMITS.group_user,
+          }))
+            .filter(m => m.importance >= minImportance)
+            .slice(0, maxItems)
+          if (mems.length > 0) {
+            const label = extra.name ? `${extra.name} (QQ: ${eUid})` : `QQ: ${eUid}`
+            extraBlocks.push(`<member_memory target="${label}">`)
+            for (const m of mems) {
+              extraBlocks.push(`- [${m.key}] ${m.content} (重要度: ${m.importance})`)
+            }
+            extraBlocks.push('</member_memory>')
+          }
+        }
+        if (extraBlocks.length > 0) {
+          lines.push('【近期相关群友核心背景（仅供语境参考，除非话题自然涉及，切勿刻意提及或张冠李戴）】')
+          lines.push(...extraBlocks)
         }
       }
     } else if (uid) {
@@ -93,8 +127,16 @@ export class DefaultMemoryProvider implements MemoryProvider {
     return this.storage.updateImportance(scope, targetId, key, newImportance)
   }
 
+  async updateImportanceById(id: string, newImportance: number): Promise<boolean> {
+    return this.storage.updateImportanceById(id, newImportance)
+  }
+
   async deleteMemory(idOrFilter: string | { scope: MemoryScope; groupId?: string | null; userId?: string | null; key: string }): Promise<boolean> {
     return this.storage.deleteMemory(idOrFilter)
+  }
+
+  async listGroups(): Promise<string[]> {
+    return this.storage.listDistinctGroups()
   }
 
   getStorage(): SqlMemoryStorage {
@@ -103,10 +145,12 @@ export class DefaultMemoryProvider implements MemoryProvider {
 }
 
 export class MemoryManager {
+  private readonly defaultProvider: MemoryProvider
   private activeProvider: MemoryProvider
   private providers = new Map<string, MemoryProvider>()
 
   constructor(defaultProvider: MemoryProvider) {
+    this.defaultProvider = defaultProvider
     this.activeProvider = defaultProvider
     this.providers.set(defaultProvider.id, defaultProvider)
   }
@@ -118,12 +162,25 @@ export class MemoryManager {
     }
   }
 
+  unregisterProvider(id: string): boolean {
+    if (id === this.defaultProvider.id) return false
+    const removed = this.providers.delete(id)
+    if (removed && this.activeProvider.id === id) {
+      this.activeProvider = this.defaultProvider
+    }
+    return removed
+  }
+
   getActiveProvider(): MemoryProvider {
     return this.activeProvider
   }
 
   getProvider(id: string): MemoryProvider | undefined {
     return this.providers.get(id)
+  }
+
+  listProviders(): MemoryProvider[] {
+    return Array.from(this.providers.values())
   }
 
   setActiveProvider(id: string): boolean {

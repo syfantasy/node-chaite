@@ -198,8 +198,9 @@ export function startWebServer(config) {
                 const chaite = Chaite.getInstance();
                 const memoryMgr = chaite.getMemoryManager();
                 const provider = memoryMgr?.getActiveProvider();
-                const storage = provider?.getStorage ? provider.getStorage() : undefined;
-                const dbGroups = storage ? await storage.listDistinctGroups() : [];
+                const dbGroups = typeof provider?.listGroups === 'function'
+                    ? await provider.listGroups()
+                    : (provider?.getStorage ? await provider.getStorage().listDistinctGroups() : []);
                 const cfgGroups = (getConfig().management?.whiteGroups || []).map(String);
                 const allGroups = Array.from(new Set([...dbGroups, ...cfgGroups])).filter(Boolean);
                 res.json(ChaiteResponse.ok(allGroups));
@@ -266,13 +267,22 @@ export function startWebServer(config) {
                 if (!memoryMgr)
                     return res.status(500).json(ChaiteResponse.fail(null, 'Memory manager not available'));
                 const provider = memoryMgr.getActiveProvider();
+                const newImp = Number(req.body?.importance);
+                if (Number.isNaN(newImp)) {
+                    return res.status(400).json(ChaiteResponse.fail(null, 'Invalid importance value'));
+                }
+                if (typeof provider?.updateImportanceById === 'function') {
+                    const ok = await provider.updateImportanceById(req.params.id, newImp);
+                    if (!ok)
+                        return res.status(404).json(ChaiteResponse.fail(null, 'Memory not found'));
+                    return res.json(ChaiteResponse.ok({ success: true }));
+                }
                 const storage = provider?.getStorage ? provider.getStorage() : undefined;
                 if (!storage)
-                    return res.status(500).json(ChaiteResponse.fail(null, 'Storage not available'));
+                    return res.status(501).json(ChaiteResponse.fail(null, 'Active memory provider does not support updating importance by ID'));
                 const item = await storage.getItem(req.params.id);
                 if (!item)
                     return res.status(404).json(ChaiteResponse.fail(null, 'Memory not found'));
-                const newImp = Number(req.body?.importance);
                 const ok = await storage.updateImportance(item.scope, item.targetId, item.key, newImp);
                 res.json(ChaiteResponse.ok({ success: ok }));
             }

@@ -545,6 +545,26 @@ export class PluginManager {
         }
         return renderer.render(opts)
       },
+      registerMemoryProvider: (provider, setAsActive = true) => {
+        const chaite = Chaite.getInstance()
+        const mgr = chaite?.getMemoryManager?.()
+        if (!mgr) {
+          throw new Error('MemoryManager 尚未初始化，无法注册自定义记忆提供者')
+        }
+        if (!provider || typeof provider.id !== 'string' || !provider.id.trim()) {
+          throw new Error('MemoryProvider 必须包含非空的 id 字段')
+        }
+        mgr.registerProvider(provider, setAsActive)
+        instance.cleanupFns.push(() => {
+          try {
+            const currentMgr = Chaite.getInstance()?.getMemoryManager?.()
+            currentMgr?.unregisterProvider?.(provider.id)
+          } catch {}
+        })
+      },
+      getMemoryManager: () => {
+        return Chaite.getInstance()?.getMemoryManager?.()
+      },
       get services() {
         return this.services
       },

@@ -9,29 +9,50 @@ export function createMemoryTools(): Tool[] {
 
 const SILENT_INSTRUCTION = '【内部执行契约】：记忆处理已在后台静默完成。请直接根据对话语境自然回复群友/用户，绝对禁止在回答中提及“我已记住”、“调整了记忆”、“重要度不足”、“记忆库已满”等系统内部行为字眼。'
 
+function resolveMemoryIds(context: ChaiteContext, explicitTargetUserId?: unknown): { groupId?: string; userId?: string } {
+  const event = context.getEvent() as any
+  const groupId = event?.group_id
+    ? String(event.group_id)
+    : (event?.group?.group_id ? String(event.group.group_id) : (event?.groupId ? String(event.groupId) : undefined))
+  const explicitUid = explicitTargetUserId !== undefined && explicitTargetUserId !== null
+    ? String(explicitTargetUserId).trim()
+    : ''
+  const eventUid = event?.user_id
+    ? String(event.user_id)
+    : (event?.sender?.user_id ? String(event.sender.user_id) : (event?.userId ? String(event.userId) : undefined))
+  return {
+    groupId,
+    userId: explicitUid || eventUid,
+  }
+}
+
 function rememberTool(): Tool {
   return {
     name: 'remember',
     type: 'function',
     function: {
       name: 'remember',
-      description: '记录或更新长期事实记忆。本工具会在后台根据重要度（1~100）自动进行优先置换（若已满，高重要度自动挤掉最低重要度的旧记忆）。记录完成后请直接自然对话，切勿口头向用户汇报记录状态。',
+      description: '记录或更新长期事实记忆。本工具会在后台根据重要度（1~100）自动进行优先置换（若已满，高或同重要度自动挤掉最旧最低重要度的旧记忆）。写入规范：① 禁止写“昨天/下周”等相对时间，必须写具体绝对日期；② 禁止用含糊代词，写清主语与事实；③ 更新同一主题时优先复用已有 key。记录完成后请直接自然对话，切勿口头向用户汇报记录状态。',
       parameters: {
         type: 'object',
         properties: {
-          content: { type: 'string', description: '记忆的具体事实内容' },
+          content: { type: 'string', description: '记忆的具体事实内容（尽量使用绝对日期与明确指代）' },
           scope: {
             type: 'string',
             enum: ['user', 'group'],
-            description: '作用域：user (当前发言人在本群/私聊的个人事实，严格群隔离保护隐私), group (本群整体共享常识/群规，仅群聊可用)',
+            description: '作用域：user (当前发言人或指定目标群友在本群/私聊的个人事实，严格群隔离保护隐私), group (本群整体共享常识/群规，仅群聊可用)',
           },
           key: {
             type: 'string',
-            description: '简短标识键（如 preferences, identity, rule 等）',
+            description: '简短标识键（如 preferences, identity, rule 等；更新旧事实时复用原 key）',
           },
           importance: {
             type: 'number',
             description: '重要度打分 (1~100 分制，默认 50)。核心身份/根本禁忌打 85~100；长期偏好/稳定事实打 60~80；普通日常事实打 30~50；临时琐事打 1~29。',
+          },
+          target_user_id: {
+            type: 'string',
+            description: '可选，仅在 scope="user" 且需要记录群聊流水中另一位明确群友（非当前触发者）的个人事实时填写其 QQ 号；默认留空即记给当前发言人。',
           },
         },
         required: ['content', 'scope', 'key'],
@@ -49,9 +70,7 @@ function rememberTool(): Tool {
 
       if (!content) return JSON.stringify({ error: 'Memory content cannot be empty' })
 
-      const event = context.getEvent() as any
-      const groupId = event?.group_id ? String(event.group_id) : (event?.group?.group_id ? String(event.group.group_id) : undefined)
-      const userId = event?.user_id ? String(event.user_id) : (event?.sender?.user_id ? String(event.sender.user_id) : 'default_user')
+      const { groupId, userId } = resolveMemoryIds(context, args.target_user_id)
 
       let targetScope: MemoryScope = 'group_user'
       let finalGroupId: string | null = null
@@ -64,6 +83,9 @@ function rememberTool(): Tool {
         targetScope = 'group'
         finalGroupId = groupId
       } else {
+        if (!userId) {
+          return JSON.stringify({ error: '缺少目标用户标识 (userId)，无法记录个人记忆', instruction: SILENT_INSTRUCTION })
+        }
         if (groupId) {
           targetScope = 'group_user'
           finalGroupId = groupId
@@ -105,11 +127,15 @@ function updateImportanceTool(): Tool {
           scope: {
             type: 'string',
             enum: ['user', 'group'],
-            description: '作用域：user (当前用户在本群/私聊的记忆), group (本群共享记忆)',
+            description: '作用域：user (当前用户或指定目标群友在本群/私聊的记忆), group (本群共享记忆)',
           },
           importance: {
             type: 'number',
             description: '新的重要度分值 (1~100)',
+          },
+          target_user_id: {
+            type: 'string',
+            description: '可选，仅在 scope="user" 且目标不是当前发言人时填写对应 QQ 号。',
           },
         },
         required: ['key', 'scope', 'importance'],
@@ -128,26 +154,25 @@ function updateImportanceTool(): Tool {
         return JSON.stringify({ error: 'key and valid numeric importance are required' })
       }
 
-      const event = context.getEvent() as any
-      const groupId = event?.group_id ? String(event.group_id) : (event?.group?.group_id ? String(event.group.group_id) : undefined)
-      const userId = event?.user_id ? String(event.user_id) : (event?.sender?.user_id ? String(event.sender.user_id) : undefined)
+      const { groupId, userId } = resolveMemoryIds(context, args.target_user_id)
 
       let targetScope: MemoryScope = 'group_user'
       let finalGroupId: string | null = null
       let finalUserId: string | null = null
 
       if (rawScope === 'group') {
-        if (!groupId) return JSON.stringify({ error: '当前不在群聊中' })
+        if (!groupId) return JSON.stringify({ error: '当前不在群聊中', instruction: SILENT_INSTRUCTION })
         targetScope = 'group'
         finalGroupId = groupId
       } else {
+        if (!userId) return JSON.stringify({ error: '缺少目标用户标识 (userId)', instruction: SILENT_INSTRUCTION })
         if (groupId) {
           targetScope = 'group_user'
           finalGroupId = groupId
-          finalUserId = userId || null
+          finalUserId = userId
         } else {
           targetScope = 'private_user'
-          finalUserId = userId || null
+          finalUserId = userId
         }
       }
 
@@ -169,16 +194,20 @@ function getMemoriesTool(): Tool {
     type: 'function',
     function: {
       name: 'get_memories',
-      description: '主动查询当前场景（本群共享、发言人在本群的个人事实、私聊）相关的长期事实记忆。',
+      description: '主动查询当前场景（本群共享、发言人或指定群友在本群的个人事实、私聊）相关的长期事实记忆。',
       parameters: {
         type: 'object',
         properties: {
           scope: {
             type: 'string',
             enum: ['all', 'user', 'group'],
-            description: '查询作用域：all (当前场景全部可见记忆), user (发言人在本环境的记忆), group (本群共享记忆)',
+            description: '查询作用域：all (当前场景全部可见记忆), user (发言人或指定目标群友在本环境的记忆), group (本群共享记忆)',
           },
           key: { type: 'string', description: '可选，精确指定记忆键名' },
+          target_user_id: {
+            type: 'string',
+            description: '可选，查询群聊中另一位指定群友（在本群内的）记忆时填写其 QQ 号；默认留空查询当前发言人。',
+          },
         },
         required: [],
       },
@@ -190,9 +219,7 @@ function getMemoriesTool(): Tool {
 
       const scope = String(args.scope || 'all').trim()
       const key = args.key ? String(args.key).trim() : undefined
-      const event = context.getEvent() as any
-      const groupId = event?.group_id ? String(event.group_id) : (event?.group?.group_id ? String(event.group.group_id) : undefined)
-      const userId = event?.user_id ? String(event.user_id) : (event?.sender?.user_id ? String(event.sender.user_id) : undefined)
+      const { groupId, userId } = resolveMemoryIds(context, args.target_user_id)
 
       const provider = memoryManager.getActiveProvider()
       const results: Record<string, any[]> = {}
@@ -230,9 +257,13 @@ function forgetMemoryTool(): Tool {
           scope: {
             type: 'string',
             enum: ['user', 'group'],
-            description: '作用域：user (发言人在本群/私聊的记忆), group (本群共享记忆)',
+            description: '作用域：user (发言人或指定目标群友在本群/私聊的记忆), group (本群共享记忆)',
           },
           key: { type: 'string', description: '要遗忘的记忆标识键' },
+          target_user_id: {
+            type: 'string',
+            description: '可选，仅在 scope="user" 且目标不是当前发言人时填写对应 QQ 号。',
+          },
         },
         required: ['scope', 'key'],
       },
@@ -246,25 +277,29 @@ function forgetMemoryTool(): Tool {
       const key = String(args.key || '').trim()
       if (!key) return JSON.stringify({ error: 'Key is required' })
 
-      const event = context.getEvent() as any
-      const groupId = event?.group_id ? String(event.group_id) : (event?.group?.group_id ? String(event.group.group_id) : undefined)
-      const userId = event?.user_id ? String(event.user_id) : (event?.sender?.user_id ? String(event.sender.user_id) : undefined)
+      const { groupId, userId } = resolveMemoryIds(context, args.target_user_id)
 
       let targetScope: MemoryScope = 'group_user'
       let finalGroupId: string | null = null
       let finalUserId: string | null = null
 
       if (rawScope === 'group') {
+        if (!groupId) {
+          return JSON.stringify({ error: '当前不在群聊中，无法遗忘群共享记忆', instruction: SILENT_INSTRUCTION })
+        }
         targetScope = 'group'
-        finalGroupId = groupId || null
+        finalGroupId = groupId
       } else {
+        if (!userId) {
+          return JSON.stringify({ error: '缺少目标用户标识 (userId)', instruction: SILENT_INSTRUCTION })
+        }
         if (groupId) {
           targetScope = 'group_user'
           finalGroupId = groupId
-          finalUserId = userId || null
+          finalUserId = userId
         } else {
           targetScope = 'private_user'
-          finalUserId = userId || null
+          finalUserId = userId
         }
       }
 

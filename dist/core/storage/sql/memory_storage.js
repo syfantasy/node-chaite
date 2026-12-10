@@ -24,7 +24,7 @@ const spec = {
     columns: MEMORIES.columns,
     indexes: [
         { columns: ['scope', 'targetId'], name: 'idx_memories_scope_target' },
-        { columns: ['scope', 'targetId', 'key'], name: 'idx_memories_scope_target_key' },
+        { columns: ['scope', 'targetId', 'key'], name: 'uniq_memories_scope_target_key', unique: true },
         { columns: ['groupId'], name: 'idx_memories_group_id' },
         { columns: ['userId'], name: 'idx_memories_user_id' },
         { columns: ['importance'], name: 'idx_memories_importance' },
@@ -116,86 +116,68 @@ export class SqlMemoryStorage extends SqlKvStorage {
         const table = this.q(this.table);
         const importance = clampImportance(input.importance);
         const maxLimit = getLimitForScope(input.scope);
-        // 1. 检查是否存在同名 key
-        const existing = await this.driver.all(`SELECT id FROM ${table} WHERE ${this.q('scope')} = ? AND ${this.q('targetId')} = ? AND ${this.q('key')} = ?`, [input.scope, targetId, input.key]);
-        if (existing.length > 0) {
-            const id = existing[0].id;
-            await this.setItem(id, {
-                id,
-                scope: input.scope,
-                groupId: input.groupId ?? null,
-                userId: input.userId ?? null,
-                targetId,
-                key: input.key,
-                content: input.content,
-                importance,
-                updatedAt: Date.now(),
-            });
-            return {
-                success: true,
-                action: 'updated',
-                message: `记忆 [${input.key}] 已成功更新 (重要度: ${importance})`,
-            };
-        }
-        // 2. 检查是否达到容量上限
-        const currentRows = await this.driver.all(`SELECT id, ${this.q('key')} as k, ${this.q('importance')} as imp, ${this.q('updatedAt')} as ts FROM ${table} WHERE ${this.q('targetId')} = ? ORDER BY ${this.q('importance')} ASC, ${this.q('updatedAt')} ASC`, [targetId]);
-        if (currentRows.length >= maxLimit) {
-            // 库已满：比较最低分条目
-            const lowest = currentRows[0];
-            const lowestImp = Number(lowest.imp || 0);
-            if (importance > lowestImp) {
-                // 新记忆分值更高：淘汰最低的一条
-                await this.driver.run(`DELETE FROM ${table} WHERE id = ?`, [lowest.id]);
-                const id = crypto.randomUUID();
-                await this.setItem(id, {
-                    id,
-                    scope: input.scope,
-                    groupId: input.groupId ?? null,
-                    userId: input.userId ?? null,
-                    targetId,
-                    key: input.key,
-                    content: input.content,
-                    importance,
-                    updatedAt: Date.now(),
-                });
+        const now = Date.now();
+        const insertCols = ['id', 'scope', 'groupId', 'userId', 'targetId', 'key', 'content', 'importance', 'updatedAt']
+            .map(c => this.q(c))
+            .join(', ');
+        return this.driver.transaction(async (tx) => {
+            // 1. 检查是否存在同名 key
+            const existing = await tx.all(`SELECT ${this.q('id')} as id FROM ${table} WHERE ${this.q('scope')} = ? AND ${this.q('targetId')} = ? AND ${this.q('key')} = ?`, [input.scope, targetId, input.key]);
+            if (existing.length > 0) {
+                const id = existing[0].id;
+                await tx.run(`UPDATE ${table} SET ${this.q('content')} = ?, ${this.q('importance')} = ?, ${this.q('updatedAt')} = ? WHERE ${this.q('id')} = ?`, [input.content, importance, now, id]);
                 return {
                     success: true,
-                    action: 'replaced',
-                    replacedKey: String(lowest.k),
-                    message: `记忆库已满 (${maxLimit}/${maxLimit})，由于新事实重要度 (${importance}) 高于最低记忆 [${lowest.k}] (${lowestImp})，已成功替换并写入`,
+                    action: 'updated',
+                    message: `记忆 [${input.key}] 已成功更新 (重要度: ${importance})`,
                 };
             }
-            // 新记忆分值不高于最低者：放弃写入，安全静默跳过
+            // 2. 检查是否达到容量上限
+            const currentRows = await tx.all(`SELECT ${this.q('id')} as id, ${this.q('key')} as k, ${this.q('importance')} as imp, ${this.q('updatedAt')} as ts FROM ${table} WHERE ${this.q('scope')} = ? AND ${this.q('targetId')} = ? ORDER BY ${this.q('importance')} ASC, ${this.q('updatedAt')} ASC`, [input.scope, targetId]);
+            if (currentRows.length >= maxLimit) {
+                // 库已满：比较最低分条目（同分按最久未更新淘汰，避免满槽僵死）
+                const lowest = currentRows[0];
+                const lowestImp = Number(lowest.imp || 0);
+                if (importance >= lowestImp) {
+                    await tx.run(`DELETE FROM ${table} WHERE ${this.q('id')} = ?`, [lowest.id]);
+                    const id = crypto.randomUUID();
+                    await tx.run(`INSERT INTO ${table} (${insertCols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.scope, input.groupId ?? null, input.userId ?? null, targetId, input.key, input.content, importance, now]);
+                    return {
+                        success: true,
+                        action: 'replaced',
+                        replacedKey: String(lowest.k),
+                        message: `记忆库已满 (${maxLimit}/${maxLimit})，新事实重要度 (${importance}) 不低于最旧最低记忆 [${lowest.k}] (${lowestImp})，已成功替换并写入`,
+                    };
+                }
+                // 新记忆分值低于最低者：放弃写入，安全静默跳过
+                return {
+                    success: false,
+                    action: 'skipped_low_importance',
+                    message: `当前记忆库已满 (${maxLimit}/${maxLimit})，此事实重要度 (${importance}) 低于当前库内最低重要度 [${lowest.k}] (${lowestImp})，已在后台安全忽略，无需重试或告知用户。`,
+                };
+            }
+            // 3. 未满容量直接写入
+            const id = crypto.randomUUID();
+            await tx.run(`INSERT INTO ${table} (${insertCols}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, input.scope, input.groupId ?? null, input.userId ?? null, targetId, input.key, input.content, importance, now]);
             return {
-                success: false,
-                action: 'skipped_low_importance',
-                message: `当前记忆库已满 (${maxLimit}/${maxLimit})，此事实重要度 (${importance}) 未超过当前库内最低重要度 [${lowest.k}] (${lowestImp})，已在后台安全忽略，无需重试或告知用户。`,
+                success: true,
+                action: 'inserted',
+                message: `记忆 [${input.key}] 已成功记录 (重要度: ${importance}，容量: ${currentRows.length + 1}/${maxLimit})`,
             };
-        }
-        // 3. 未满容量直接写入
-        const id = crypto.randomUUID();
-        await this.setItem(id, {
-            id,
-            scope: input.scope,
-            groupId: input.groupId ?? null,
-            userId: input.userId ?? null,
-            targetId,
-            key: input.key,
-            content: input.content,
-            importance,
-            updatedAt: Date.now(),
-        });
-        return {
-            success: true,
-            action: 'inserted',
-            message: `记忆 [${input.key}] 已成功记录 (重要度: ${importance}，容量: ${currentRows.length + 1}/${maxLimit})`,
-        };
+        }, { label: 'memories.setMemory' });
     }
     async updateImportance(scope, targetId, key, newImportance) {
         await this.ensureInitialized();
         const table = this.q(this.table);
         const clamped = clampImportance(newImportance);
         const res = await this.driver.run(`UPDATE ${table} SET ${this.q('importance')} = ?, ${this.q('updatedAt')} = ? WHERE ${this.q('scope')} = ? AND ${this.q('targetId')} = ? AND ${this.q('key')} = ?`, [clamped, Date.now(), scope, targetId, key]);
+        return (res.changes ?? 0) > 0;
+    }
+    async updateImportanceById(id, newImportance) {
+        await this.ensureInitialized();
+        const table = this.q(this.table);
+        const clamped = clampImportance(newImportance);
+        const res = await this.driver.run(`UPDATE ${table} SET ${this.q('importance')} = ?, ${this.q('updatedAt')} = ? WHERE ${this.q('id')} = ?`, [clamped, Date.now(), id]);
         return (res.changes ?? 0) > 0;
     }
     async deleteMemory(idOrFilter) {

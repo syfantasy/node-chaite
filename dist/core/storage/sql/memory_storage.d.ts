@@ -9,6 +9,7 @@ export declare class SqlMemoryStorage extends SqlKvStorage<MemoryRecord> {
     getMemories(filter: MemoryFilter): Promise<MemoryRecord[]>;
     setMemory(input: MemoryInput): Promise<SetMemoryResult>;
     updateImportance(scope: MemoryScope, targetId: string, key: string, newImportance: number): Promise<boolean>;
+    updateImportanceById(id: string, newImportance: number): Promise<boolean>;
     deleteMemory(idOrFilter: string | {
         scope: MemoryScope;
         groupId?: string | null;

@@ -1365,8 +1365,9 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                             '2. <chat_members>: 当前群聊成员花名册（包含群友名片、身份与头衔等元数据）；',
                         ];
                         let orderIdx = 3;
-                        if (isMemoryEnabled && memoryBlock) {
-                            protocolLines.push(`${orderIdx++}. <long_term_memory>: 长期事实记忆（本群共享常识与当前发言者的个人偏好/事实）；`);
+                        if (isMemoryEnabled) {
+                            // 协议头保持静态：无论本轮是否有命中记忆都固定说明，避免增删协议行击穿下方 <group_messages> 前缀缓存
+                            protocolLines.push(`${orderIdx++}. <long_term_memory>: 长期事实记忆（若存在，包含本群共享常识与当前发言者的个人偏好/事实）；`);
                         }
                         protocolLines.push(`${orderIdx++}. <chat_environment>: 动态会话环境与当前时间。`);
                         protocolLines.push('请遵守以下核心理解规范：');
