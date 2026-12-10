@@ -353,6 +353,7 @@ npm run check
   - `ctx.registerAction(name, handler)`: 注册自定义动作处理器，响应 Web 控制台按钮点击；
   - `ctx.client` / `ctx.getAdapter('onebot')`: 动态获取当前在线的协议客户端；
   - `ctx.registerService(name, srv)` / `ctx.getService(name)`: 插件间标准服务解耦总线；
+  - `ctx.registerMemoryProvider(provider, setAsActive = true)` / `ctx.getMemoryManager()`: 可插拔长期记忆提供者（`MemoryProvider` SPI），支持外挂自定义记忆方案（如 Mem0、向量库、图谱或第三方存储）无缝接管对话注入、工具挂载与 Web 记忆面板（实现可选的 `listGroups()` / `updateImportanceById(id, importance)` 即可完全解耦内置 SQLite）；插件卸载、重载或禁用时自动注销并平滑回退至内置 `builtin-lightweight` 记忆（内置方案采用 SQLite 事务 + 唯一索引 + 同分按最旧时间淘汰，`<long_term_memory>` 后置于 `<group_messages>` 与 `<chat_members>` 之后以保群聊流水 KV 前缀缓存，并预留 `extraUsers` 与工具 `target_user_id` 供自主发言/多人群聊扩展）；
   - `ctx.registerRenderer(renderer)` / `ctx.render(options)`: 渲染服务提供者模式（Service Provider Pattern），业务插件只需调用标准 `render({ html, url })`，底层通过外挂插件自由接入 **Shotium 本地原生引擎 (`@pixel.js/shotium`)** 或 **Puppeteer**，彻底杜绝核心进程硬编码 Chromium；
   - **Shotium 原生架构**：基于剔除了 V8 与外壳的极轻量 Blink/Skia 单进程渲染，无需任何 HTTP/TCP 网络端口，支持在控制台点击按钮一键免命令行安装/卸载。
 - **前端配置呈现**:

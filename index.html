@@ -851,6 +851,35 @@ await ctx.storage.delete('user_level_' + e.userId)</code></pre>
     </div>
 
     <div class="card">
+      <h3>可插拔长期记忆扩展 (MemoryProvider SPI)</h3>
+      <p>
+        Chaite 内置轻量分群隔离记忆（SQLite 事务 + 唯一键约束 + 重要度优先队列淘汰），且将 <code>&lt;long_term_memory&gt;</code> 后置于群聊流水与花名册之后以最大化保护前缀缓存（KV Prefix Cache）。第三方插件可通过 <code>ctx.registerMemoryProvider(provider, setAsActive)</code> 无缝替换底层记忆方案，<strong>插件卸载或禁用时自动注销并回退至内置记忆</strong>：
+      </p>
+      <pre><code class="language-javascript">export default function setup(ctx) {
+  ctx.registerMemoryProvider({
+    id: 'my-custom-memory',
+    name: '自定义外部记忆（如 Mem0 / 图谱 / 向量库）',
+    // 1. 构建注入到 &lt;long_term_memory&gt; 的上下文文本（支持可选 extraUsers 扩展）
+    async injectContext(chaiteCtx, { groupId, userId, extraUsers } = {}) {
+      return '&lt;long_term_memory&gt;\n- [pref] 示例记忆\n&lt;/long_term_memory&gt;'
+    },
+    // 2. 挂载给大模型的记忆读写工具（如 remember / forget_memory）
+    getTools() { return [] },
+    // 3. 标准 CRUD 与 WebUI 记忆面板接口（无需依赖内置 SQLite）
+    async getMemories(filter) { return [] },
+    async setMemory(input) { return { success: true, action: 'inserted', message: 'ok' } },
+    async updateImportance(scope, targetId, key, newImportance) { return true },
+    async updateImportanceById(id, newImportance) { return true },
+    async deleteMemory(idOrFilter) { return true },
+    async listGroups() { return [] }
+  }, true)
+}</code></pre>
+      <p>
+        内置记忆工具（<code>remember</code>、<code>update_memory_importance</code>、<code>get_memories</code>、<code>forget_memory</code>）均支持可选 <code>target_user_id</code> 参数，定向对话默认操作当前发言人，在伪人随机插话或自主发言场景下也可精准读写指定群友记忆。
+      </p>
+    </div>
+
+    <div class="card">
       <h3>系统内置管理与运维指令速查</h3>
       <table>
         <thead>
