@@ -397,12 +397,16 @@ export async function oneBotToUserMessage(
         const quotedResp = await options.onebot.callAction('get_msg', { message_id: Number(quotedMsgId) })
         const quotedData = quotedResp?.data
         if (quotedData && Array.isArray(quotedData.message)) {
+          const qSenderId = quotedData.sender?.user_id
           let quotedText = ''
           for (const qSeg of quotedData.message) {
             if (qSeg.type === 'text') {
               quotedText += qSeg.data?.text || ''
             } else if (qSeg.type === 'image') {
-              imageSegments.push(qSeg as OneBotSegmentImage)
+              imageSegments.push({
+                ...(qSeg as OneBotSegmentImage),
+                _quoteMeta: { senderId: qSenderId, messageId: quotedMsgId },
+              } as any)
             } else if (qSeg.type === 'video') {
               const file = (qSeg as any).data?.file || (qSeg as any).data?.url || ''
               const url = (qSeg as any).data?.url
@@ -420,6 +424,9 @@ export async function oneBotToUserMessage(
                 name: displayLabel,
                 ext,
                 fileSize: Number((qSeg as any).data?.file_size || (qSeg as any).data?.size || 0) || undefined,
+                groupId: event.group_id,
+                senderId: qSenderId,
+                messageId: quotedMsgId,
               })
               quotedText += ` [视频:${displayLabel} ref:${ref}] `
             } else if (qSeg.type === 'record') {
@@ -430,6 +437,9 @@ export async function oneBotToUserMessage(
                 file,
                 url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
                 duration: duration || undefined,
+                groupId: event.group_id,
+                senderId: qSenderId,
+                messageId: quotedMsgId,
               })
               const durStr = duration > 0 ? ` (${duration}秒)` : ''
               quotedText += ` [语音${durStr} ref:${ref}] `
@@ -457,6 +467,9 @@ export async function oneBotToUserMessage(
                 name: displayLabel,
                 ext,
                 fileSize: size,
+                groupId: event.group_id,
+                senderId: qSenderId,
+                messageId: quotedMsgId,
               })
               quotedText += ` [文件:${displayLabel}${sizeStr} ref:${ref}] `
             }
@@ -598,12 +611,13 @@ export async function oneBotToUserMessage(
 
     if (idx < recentStartIndex) {
       // Exceeded recent image cap -> register ref and downgrade to placeholder
+      const qMeta = (seg as any)._quoteMeta
       const downgradedRef = mediaRefStore.saveImage({
         url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
         file: seg.data?.file,
         groupId: event.group_id,
-        senderId: event.user_id,
-        messageId: event.message_id,
+        senderId: qMeta?.senderId ?? event.user_id,
+        messageId: qMeta?.messageId ?? event.message_id,
       })
       rawText += ` [图片 ref:${downgradedRef}（历史图片已转为引用）] `
       continue
@@ -679,14 +693,15 @@ export async function oneBotToUserMessage(
 
     const base64 = buf.toString('base64')
     // 同时注册并持久缓存到 refStore 中，并将 ref 附着到图片块供当前轮次视觉锚定与工具调用传参
+    const qMeta = (seg as any)._quoteMeta
     const savedRef = mediaRefStore.saveImage({
       url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
       file: seg.data?.file,
       base64,
       mimeType: finalMime,
       groupId: event.group_id,
-      senderId: event.user_id,
-      messageId: event.message_id,
+      senderId: qMeta?.senderId ?? event.user_id,
+      messageId: qMeta?.messageId ?? event.message_id,
     })
 
     contents.push({

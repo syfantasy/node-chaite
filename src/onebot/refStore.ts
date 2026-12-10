@@ -254,9 +254,13 @@ class MediaRefStore {
   }
 
   /**
-   * Resolve media (video, file, etc.) downloadable URL or local path
+   * Resolve media (video, file, voice, forward, etc.) downloadable URL, local path, or forward payload
    */
-  async resolveMedia(ref: string, onebotClient?: any): Promise<{ url?: string; file?: string; name?: string; ext?: string } | null> {
+  async resolveMedia(
+    ref: string,
+    onebotClient?: any,
+    options?: { preferRaw?: boolean }
+  ): Promise<{ url?: string; file?: string; rawFile?: string; name?: string; ext?: string; forwardId?: string; messages?: any[] } | null> {
     const item = this.get(ref)
     if (!item) return null
 
@@ -278,16 +282,16 @@ class MediaRefStore {
       }
       const localPath = normalizeLocalPath(v.file)
       if (!url && localPath && (v.file?.startsWith('file://') || fs.existsSync(localPath))) {
-        return { file: localPath, name: v.name, ext: v.ext }
+        return { file: localPath, rawFile: v.file, name: v.name, ext: v.ext }
       }
       if (!url && caller && v.file) {
         try {
           const res = await caller('get_file', { file_id: v.file })
           if (res?.data?.url) url = res.data.url
-          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), name: v.name, ext: v.ext }
+          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), rawFile: v.file, name: v.name, ext: v.ext }
         } catch {}
       }
-      return { url, file: localPath, name: v.name, ext: v.ext }
+      return { url, file: localPath, rawFile: v.file, name: v.name, ext: v.ext }
     }
 
     if (item.type === 'file') {
@@ -298,7 +302,7 @@ class MediaRefStore {
       }
       const localPath = normalizeLocalPath(f.file)
       if (!url && localPath && (f.file?.startsWith('file://') || fs.existsSync(localPath))) {
-        return { file: localPath, name: f.name, ext: f.ext }
+        return { file: localPath, rawFile: f.file, name: f.name, ext: f.ext }
       }
       if (!url && caller && (f.fileId || f.file)) {
         try {
@@ -309,11 +313,11 @@ class MediaRefStore {
           if (!url) {
             const res = await caller('get_file', { file_id: f.fileId || f.file })
             if (res?.data?.url) url = res.data.url
-            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), name: f.name, ext: f.ext }
+            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), rawFile: f.file, name: f.name, ext: f.ext }
           }
         } catch {}
       }
-      return { url, file: localPath, name: f.name, ext: f.ext }
+      return { url, file: localPath, rawFile: f.file, name: f.name, ext: f.ext }
     }
 
     if (item.type === 'voice') {
@@ -324,23 +328,41 @@ class MediaRefStore {
       }
       const localPath = normalizeLocalPath(vc.file)
       if (!url && localPath && (vc.file?.startsWith('file://') || fs.existsSync(localPath))) {
-        return { file: localPath, ext: 'amr' }
+        return { file: localPath, rawFile: vc.file, ext: 'amr' }
+      }
+      if (options?.preferRaw && (url || vc.file)) {
+        return { url, file: localPath, rawFile: vc.file }
       }
       if (!url && caller && vc.file) {
         try {
           const res = await caller('get_record', { file: vc.file, out_format: 'mp3' })
           if (res?.data?.url) url = res.data.url
-          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), ext: 'mp3' }
+          else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), rawFile: vc.file, ext: 'mp3' }
         } catch {}
         if (!url) {
           try {
             const res = await caller('get_file', { file_id: vc.file })
             if (res?.data?.url) url = res.data.url
-            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file) }
+            else if (res?.data?.file) return { file: normalizeLocalPath(res.data.file), rawFile: vc.file }
           } catch {}
         }
       }
-      return { url, file: localPath }
+      return { url, file: localPath, rawFile: vc.file }
+    }
+
+    if (item.type === 'forward') {
+      const fwd = item as ForwardRefData
+      let messages: any[] | undefined = undefined
+      if (fwd.forwardId && caller) {
+        try {
+          const res = await caller('get_forward_msg', { id: fwd.forwardId })
+          const raw = res?.data?.messages || res?.messages || res?.data
+          if (Array.isArray(raw)) {
+            messages = raw
+          }
+        } catch {}
+      }
+      return { forwardId: fwd.forwardId, messages, name: fwd.summary }
     }
 
     return null

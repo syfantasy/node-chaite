@@ -80,13 +80,18 @@ declare class MediaRefStore {
     saveVideo(data: Omit<VideoRefData, 'id' | 'ref' | 'type' | 'createdAt'>): string;
     saveFile(data: Omit<FileRefData, 'id' | 'ref' | 'type' | 'createdAt'>): string;
     /**
-     * Resolve media (video, file, etc.) downloadable URL or local path
+     * Resolve media (video, file, voice, forward, etc.) downloadable URL, local path, or forward payload
      */
-    resolveMedia(ref: string, onebotClient?: any): Promise<{
+    resolveMedia(ref: string, onebotClient?: any, options?: {
+        preferRaw?: boolean;
+    }): Promise<{
         url?: string;
         file?: string;
+        rawFile?: string;
         name?: string;
         ext?: string;
+        forwardId?: string;
+        messages?: any[];
     } | null>;
     get(ref: string): RefData | undefined;
     /**

@@ -175,6 +175,8 @@ export interface BufferedMessage {
   text: string
   tokens: number
   imageRefs?: string[]
+  /** 非图片或被摘要截断的媒体 ref（vid_/voice_/file_/fwd_），用于与消息同生命周期 pin/unpin */
+  extraRefs?: string[]
   replyMsgId?: string | number
   quotedPrefix?: string
 }
@@ -215,13 +217,32 @@ export function parseCqMessageToSegments(content: string): Array<{ type: string;
   return segments
 }
 
+function extractForwardIdFromRaw(raw: any): string | null {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    const mResid = raw.match(/(?:m_resid|resid)=["']([^"']+)["']/i)
+    if (mResid && mResid[1]) return mResid[1]
+    if (raw.startsWith('{') || raw.startsWith('[')) {
+      try {
+        const obj = JSON.parse(raw)
+        const resid = obj?.meta?.detail_1?.resid || obj?.meta?.detail?.resid || obj?.resid || obj?.extra?.resid
+        if (resid) return String(resid)
+      } catch {}
+    }
+  } else if (typeof raw === 'object') {
+    const resid = raw?.meta?.detail_1?.resid || raw?.meta?.detail?.resid || raw?.resid || raw?.extra?.resid
+    if (resid) return String(resid)
+  }
+  return null
+}
+
 /**
- * 解析合并转发消息中的单条消息节点，将文本及多媒体（图片、视频、文件、语音）提取并生成对应 ref
+ * 解析合并转发消息中的单条消息节点，将文本及多媒体（图片、视频、文件、语音、嵌套转发、卡片）提取并生成对应 ref
  */
 export function parseForwardNodeToText(
   node: any,
   meta?: { groupId?: number | string; messageId?: number | string }
-): { senderName: string; text: string; imageRefs: string[] } {
+): { senderName: string; text: string; imageRefs: string[]; mediaRefs: string[] } {
   const uid = node.sender?.user_id || node.user_id || node.sender?.uin || node.uin
   const rawName = (node.sender?.card || node.sender?.nickname || node.nickname || '').replace(/[\s\u3000]+/g, ' ').trim()
   let senderName = rawName
@@ -241,6 +262,7 @@ export function parseForwardNodeToText(
 
   const parts: string[] = []
   const imageRefs: string[] = []
+  const mediaRefs: string[] = []
 
   for (const seg of segments) {
     switch (seg.type) {
@@ -265,6 +287,7 @@ export function parseForwardNodeToText(
           messageId: meta?.messageId,
         })
         imageRefs.push(ref)
+        mediaRefs.push(ref)
         parts.push(`[图片 ref:${ref}]`)
         break
       }
@@ -290,6 +313,7 @@ export function parseForwardNodeToText(
           senderId: uid,
           messageId: meta?.messageId,
         })
+        mediaRefs.push(ref)
         parts.push(`[视频:${displayLabel} ref:${ref}]`)
         break
       }
@@ -315,6 +339,7 @@ export function parseForwardNodeToText(
           senderId: uid,
           messageId: meta?.messageId,
         })
+        mediaRefs.push(ref)
         parts.push(`[文件:${displayLabel}${sizeStr} ref:${ref}]`)
         break
       }
@@ -329,8 +354,59 @@ export function parseForwardNodeToText(
           senderId: uid,
           messageId: meta?.messageId,
         })
+        mediaRefs.push(ref)
         const durStr = duration > 0 ? ` ${duration}秒` : ''
         parts.push(`[语音${durStr} ref:${ref}]`)
+        break
+      }
+      case 'forward': {
+        const nestedFwdId = seg.data?.id
+        if (nestedFwdId) {
+          const ref = mediaRefStore.saveForward({
+            forwardId: String(nestedFwdId),
+            groupId: meta?.groupId,
+            senderId: uid,
+            messageId: meta?.messageId,
+          })
+          mediaRefs.push(ref)
+          parts.push(`[合并转发 ref:${ref}]`)
+        } else {
+          parts.push('[合并转发]')
+        }
+        break
+      }
+      case 'json': {
+        const raw = seg.data?.data
+        const nestedFwdId = extractForwardIdFromRaw(raw)
+        if (nestedFwdId) {
+          const ref = mediaRefStore.saveForward({
+            forwardId: nestedFwdId,
+            groupId: meta?.groupId,
+            senderId: uid,
+            messageId: meta?.messageId,
+          })
+          mediaRefs.push(ref)
+          parts.push(`[合并转发 ref:${ref}]`)
+        } else {
+          parts.push(parseJsonCard(raw))
+        }
+        break
+      }
+      case 'xml': {
+        const raw = seg.data?.data
+        const nestedFwdId = extractForwardIdFromRaw(raw)
+        if (nestedFwdId) {
+          const ref = mediaRefStore.saveForward({
+            forwardId: nestedFwdId,
+            groupId: meta?.groupId,
+            senderId: uid,
+            messageId: meta?.messageId,
+          })
+          mediaRefs.push(ref)
+          parts.push(`[合并转发 ref:${ref}]`)
+        } else {
+          parts.push(parseXmlCard(raw))
+        }
         break
       }
       case 'face':
@@ -349,7 +425,7 @@ export function parseForwardNodeToText(
   if (!text && typeof rawMsg === 'string') {
     text = rawMsg.trim()
   }
-  return { senderName, text: text || '[空消息]', imageRefs }
+  return { senderName, text: text || '[空消息]', imageRefs, mediaRefs }
 }
 
 /**
@@ -506,40 +582,52 @@ export class GroupHistoryBuffer {
     return {}
   }
 
-  private pinMessageRefs(msg: BufferedMessage): void {
-    if (msg.imageRefs && msg.imageRefs.length > 0) {
-      for (const ref of msg.imageRefs) {
-        mediaRefStore.pin(ref)
-      }
+  private collectMessageRefs(msg: BufferedMessage): Set<string> {
+    const refs = new Set<string>()
+    if (msg.imageRefs) {
+      for (const ref of msg.imageRefs) refs.add(ref)
     }
-    const textRefs = mediaRefStore.extractRefsFromText(msg.text)
-    for (const ref of textRefs) {
-      mediaRefStore.pin(ref)
+    if (msg.extraRefs) {
+      for (const ref of msg.extraRefs) refs.add(ref)
+    }
+    for (const ref of mediaRefStore.extractRefsFromText(msg.text)) {
+      refs.add(ref)
     }
     if (msg.quotedPrefix) {
-      const qRefs = mediaRefStore.extractRefsFromText(msg.quotedPrefix)
-      for (const ref of qRefs) {
-        mediaRefStore.pin(ref)
+      for (const ref of mediaRefStore.extractRefsFromText(msg.quotedPrefix)) {
+        refs.add(ref)
       }
+    }
+    return refs
+  }
+
+  private pinMessageRefs(msg: BufferedMessage): void {
+    for (const ref of this.collectMessageRefs(msg)) {
+      mediaRefStore.pin(ref)
     }
   }
 
   private unpinMessageRefs(msg: BufferedMessage): void {
-    if (msg.imageRefs && msg.imageRefs.length > 0) {
-      for (const ref of msg.imageRefs) {
-        mediaRefStore.unpin(ref)
-      }
-    }
-    const textRefs = mediaRefStore.extractRefsFromText(msg.text)
-    for (const ref of textRefs) {
+    for (const ref of this.collectMessageRefs(msg)) {
       mediaRefStore.unpin(ref)
     }
-    if (msg.quotedPrefix) {
-      const qRefs = mediaRefStore.extractRefsFromText(msg.quotedPrefix)
-      for (const ref of qRefs) {
-        mediaRefStore.unpin(ref)
-      }
-    }
+  }
+
+  /**
+   * 截断摘要文本，同时避免将形如 `[图片 ref:img_xxxx]` 的 ref 占位符从中截断
+   */
+  private truncateSummaryPreservingRefs(summary: string, maxLen: number): string {
+    if (summary.length <= maxLen) return summary
+    // 收集被截断尾部中的完整 ref 占位块，保留摘要前缀并把遗落的 ref 块紧凑附在末尾
+    const head = summary.slice(0, maxLen)
+    // 如果在 [ ... ] 内部截断，回退到 '[' 之前
+    const lastOpen = head.lastIndexOf('[')
+    const lastClose = head.lastIndexOf(']')
+    const safeHead = lastOpen > lastClose ? head.slice(0, lastOpen).trimEnd() : head.trimEnd()
+    const tail = summary.slice(safeHead.length)
+    const droppedRefTokens = tail.match(/\[[^\]]*\bref:[a-zA-Z0-9_]+\]/g) || []
+    const suffix = droppedRefTokens.length > 0 ? ` ... ${droppedRefTokens.slice(0, 3).join(' ')}` : '...'
+    return safeHead ? `${safeHead}${suffix}` : droppedRefTokens.slice(0, 3).join(' ')
   }
 
   /**
@@ -549,9 +637,10 @@ export class GroupHistoryBuffer {
     groupId: string | number,
     replyMsgId: string | number,
     onebotClient?: any
-  ): Promise<{ prefix: string; newImageRefs: string[] }> {
+  ): Promise<{ prefix: string; newImageRefs: string[]; newExtraRefs: string[] }> {
     const gid = String(groupId)
     const newImageRefs: string[] = []
+    const newExtraRefs: string[] = []
     const list = this.buffers.get(gid) || []
 
     // 1. 优先检查是否命中当前流水缓冲池中的消息
@@ -562,6 +651,7 @@ export class GroupHistoryBuffer {
       return {
         prefix: `(回复 @${targetAuthor})`,
         newImageRefs,
+        newExtraRefs,
       }
     }
 
@@ -593,40 +683,110 @@ export class GroupHistoryBuffer {
               newImageRefs.push(ref)
               summary += ` [图片 ref:${ref}] `
             } else if (s.type === 'record') {
-              const dur = Number(s.data?.duration || 0)
-              summary += ` [语音${dur > 0 ? ` ${dur}秒` : ''}] `
+              const dur = Number(s.data?.duration || s.data?.seconds || 0)
+              const file = s.data?.file || s.data?.url
+              const ref = mediaRefStore.saveVoice({
+                file: typeof file === 'string' ? file : undefined,
+                url: typeof s.data?.url === 'string' && s.data.url.startsWith('http') ? s.data.url : undefined,
+                duration: dur || undefined,
+                groupId: gid,
+                senderId: qSender.user_id,
+                messageId: replyMsgId,
+              })
+              newExtraRefs.push(ref)
+              summary += ` [语音${dur > 0 ? ` ${dur}秒` : ''} ref:${ref}] `
             } else if (s.type === 'video') {
-              const vName = s.data?.name || s.data?.file_name || '视频'
-              summary += ` [视频: ${vName}] `
+              const file = s.data?.file || s.data?.url || ''
+              const url = s.data?.url
+              let vName = s.data?.name || s.data?.file_name || ''
+              if (!vName && typeof file === 'string') {
+                const rawName = file.split('/').pop()?.split('?')[0] || ''
+                if (rawName && rawName.includes('.')) vName = rawName
+              }
+              const extMatch = vName ? vName.match(/\.([a-zA-Z0-9]+)$/) : (typeof file === 'string' ? file.match(/\.([a-zA-Z0-9]+)$/) : null)
+              const ext = (extMatch ? extMatch[1] : s.data?.ext || 'mp4').toLowerCase()
+              const displayLabel = vName || `视频.${ext}`
+              const ref = mediaRefStore.saveVideo({
+                file: typeof file === 'string' ? file : undefined,
+                url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
+                name: displayLabel,
+                ext,
+                fileSize: Number(s.data?.file_size || s.data?.size || 0) || undefined,
+                groupId: gid,
+                senderId: qSender.user_id,
+                messageId: replyMsgId,
+              })
+              newExtraRefs.push(ref)
+              summary += ` [视频:${displayLabel} ref:${ref}] `
             } else if (s.type === 'file') {
-              const fName = s.data?.name || s.data?.file_name || '文件'
-              summary += ` [文件: ${fName}] `
-            } else if (s.type === 'forward') {
-              const fwdId = s.data?.id
+              const fName = s.data?.name || s.data?.file_name || ''
+              const file = s.data?.file || ''
+              const fileId = s.data?.file_id || s.data?.id || ''
+              const url = s.data?.url
+              const size = Number(s.data?.file_size || s.data?.size || 0) || undefined
+              const extMatch = fName ? fName.match(/\.([a-zA-Z0-9]+)$/) : (typeof file === 'string' ? file.match(/\.([a-zA-Z0-9]+)$/) : null)
+              const ext = (extMatch ? extMatch[1] : 'file').toLowerCase()
+              const displayLabel = fName || (typeof file === 'string' ? file.split('/').pop()?.split('?')[0] : '') || `文件.${ext}`
+              const sizeStr = size ? ` (${(size / 1024 / 1024).toFixed(1)}MB)` : ''
+              const ref = mediaRefStore.saveFile({
+                file: typeof file === 'string' ? file : undefined,
+                fileId: typeof fileId === 'string' ? fileId : undefined,
+                url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
+                name: displayLabel,
+                ext,
+                fileSize: size,
+                groupId: gid,
+                senderId: qSender.user_id,
+                messageId: replyMsgId,
+              })
+              newExtraRefs.push(ref)
+              summary += ` [文件:${displayLabel}${sizeStr} ref:${ref}] `
+            } else if (s.type === 'forward' || ((s.type === 'json' || s.type === 'xml') && extractForwardIdFromRaw(s.data?.data))) {
+              const fwdId = s.type === 'forward' ? s.data?.id : extractForwardIdFromRaw(s.data?.data)
               let fwdSummary = '合并转发'
+              let msgCount = 0
+              const previewMessages: Array<{ senderName: string; text: string }> = []
               if (fwdId && typeof onebotClient?.callAction === 'function') {
                 try {
                   const fResp = await onebotClient.callAction('get_forward_msg', { id: fwdId })
                   const fData = fResp?.data?.messages || fResp?.data
                   if (Array.isArray(fData)) {
+                    msgCount = fData.length
                     const samples = fData.slice(0, 3).map((node: any) => {
                       const p = parseForwardNodeToText(node, { groupId: gid, messageId: replyMsgId })
                       if (p.imageRefs.length > 0) newImageRefs.push(...p.imageRefs)
+                      if (p.mediaRefs.length > 0) newExtraRefs.push(...p.mediaRefs)
+                      previewMessages.push({ senderName: p.senderName, text: p.text })
                       return `${p.senderName}: ${p.text.slice(0, 30)}`
                     })
                     fwdSummary = `合并转发(${fData.length}条: ${samples.join('; ')})`
                   }
                 } catch {}
               }
-              summary += ` [${fwdSummary}] `
+              if (fwdId) {
+                const fwdRef = mediaRefStore.saveForward({
+                  forwardId: String(fwdId),
+                  messagesCount: msgCount,
+                  summary: fwdSummary,
+                  previewMessages,
+                  groupId: gid,
+                  senderId: qSender.user_id,
+                  messageId: replyMsgId,
+                })
+                newExtraRefs.push(fwdRef)
+                summary += ` [${fwdSummary} ref:${fwdRef}] `
+              } else {
+                summary += ` [${fwdSummary}] `
+              }
             }
           }
 
           summary = summary.replace(/\r\n|\r|\n/g, ' ').trim()
-          if (summary.length > 70) summary = summary.slice(0, 70) + '...'
+          summary = this.truncateSummaryPreservingRefs(summary, 70)
           return {
             prefix: `(引用历史 @${qAuthor}: ${summary || '[消息]'})`,
             newImageRefs,
+            newExtraRefs,
           }
         }
       } catch (err: any) {
@@ -637,6 +797,7 @@ export class GroupHistoryBuffer {
     return {
       prefix: `(引用消息 ${replyMsgId})`,
       newImageRefs,
+      newExtraRefs,
     }
   }
 
@@ -647,7 +808,7 @@ export class GroupHistoryBuffer {
     if (event.message_type !== 'group' || !event.group_id) return
     const groupId = String(event.group_id)
 
-    const { text: messageText, imageRefs, replyMsgId } = await this.formatSegmentsToText(event, onebotClient)
+    const { text: messageText, imageRefs, extraRefs, replyMsgId } = await this.formatSegmentsToText(event, onebotClient)
     if (!messageText.trim()) return
 
     let quotedPrefix: string | undefined = undefined
@@ -658,6 +819,9 @@ export class GroupHistoryBuffer {
       }
       if (qRes.newImageRefs && qRes.newImageRefs.length > 0) {
         imageRefs.push(...qRes.newImageRefs)
+      }
+      if (qRes.newExtraRefs && qRes.newExtraRefs.length > 0) {
+        extraRefs.push(...qRes.newExtraRefs)
       }
     }
 
@@ -716,6 +880,7 @@ export class GroupHistoryBuffer {
       text: messageText,
       tokens,
       imageRefs: imageRefs.length > 0 ? imageRefs : undefined,
+      extraRefs: extraRefs.length > 0 ? extraRefs : undefined,
       replyMsgId,
       quotedPrefix,
     }
@@ -734,7 +899,7 @@ export class GroupHistoryBuffer {
 
   /**
    */
-  private async formatSegmentsToText(event: OneBotMessageEvent, onebotClient?: any): Promise<{ text: string; imageRefs: string[]; replyMsgId?: string | number }> {
+  private async formatSegmentsToText(event: OneBotMessageEvent, onebotClient?: any): Promise<{ text: string; imageRefs: string[]; extraRefs: string[]; replyMsgId?: string | number }> {
     const rawMsg: any = event.message
     let segments: Array<{ type: string; data?: Record<string, any> }> = []
 
@@ -748,12 +913,67 @@ export class GroupHistoryBuffer {
       let replyMsgId: string | number | undefined = undefined
       const cqMatch = rawMsg.match(/\[CQ:reply,id=(\d+)\]/)
       if (cqMatch) replyMsgId = cqMatch[1]
-      return { text: rawMsg.replace(/\r\n/g, '\n'), imageRefs: [], replyMsgId }
+      return { text: rawMsg.replace(/\r\n/g, '\n'), imageRefs: [], extraRefs: [], replyMsgId }
     }
 
     const parts: string[] = []
     const imageRefs: string[] = []
+    const extraRefs: string[] = []
     let replyMsgId: string | number | undefined = undefined
+
+    const handleForwardSegment = async (forwardId: any) => {
+      let preview = ''
+      let msgCount = 0
+      const previewMessages: Array<{ senderName: string; text: string }> = []
+
+      if (forwardId && onebotClient && typeof onebotClient.callAction === 'function') {
+        try {
+          const resp = await onebotClient.callAction('get_forward_msg', { id: forwardId })
+          const fwdData = resp?.data?.messages || resp?.data
+          if (Array.isArray(fwdData)) {
+            msgCount = fwdData.length
+            const sampleNodes = fwdData.slice(0, 10)
+            const sampleStrs: string[] = []
+            for (const node of sampleNodes) {
+              const parsed = parseForwardNodeToText(node, {
+                groupId: event.group_id,
+                messageId: event.message_id,
+              })
+              if (parsed.imageRefs.length > 0) {
+                imageRefs.push(...parsed.imageRefs)
+              }
+              if (parsed.mediaRefs.length > 0) {
+                extraRefs.push(...parsed.mediaRefs)
+              }
+              previewMessages.push({
+                senderName: parsed.senderName,
+                text: parsed.text,
+              })
+              const shortText = parsed.text.length > 50 ? parsed.text.slice(0, 50) + '...' : parsed.text
+              sampleStrs.push(`${parsed.senderName}: ${shortText}`)
+            }
+            preview = sampleStrs.slice(0, 3).join('; ')
+          }
+        } catch {
+          // Ignore failure to fetch forward details
+        }
+      }
+
+      const ref = mediaRefStore.saveForward({
+        forwardId: String(forwardId),
+        messagesCount: msgCount,
+        summary: preview,
+        previewMessages,
+        groupId: event.group_id,
+        senderId: event.user_id,
+        messageId: event.message_id,
+      })
+      extraRefs.push(ref)
+
+      const countStr = msgCount > 0 ? ` (共 ${msgCount} 条)` : ''
+      const prevStr = preview ? ` 概要: ${preview}` : ''
+      parts.push(`[合并转发${countStr}${prevStr} ref:${ref}]`)
+    }
 
     for (const seg of segments) {
       switch (seg.type) {
@@ -848,63 +1068,27 @@ export class GroupHistoryBuffer {
         }
         case 'json': {
           const raw = (seg as any).data?.data
-          parts.push(parseJsonCard(raw))
+          const fwdId = extractForwardIdFromRaw(raw)
+          if (fwdId) {
+            await handleForwardSegment(fwdId)
+          } else {
+            parts.push(parseJsonCard(raw))
+          }
           break
         }
         case 'xml': {
           const raw = (seg as any).data?.data
-          parts.push(parseXmlCard(raw))
+          const fwdId = extractForwardIdFromRaw(raw)
+          if (fwdId) {
+            await handleForwardSegment(fwdId)
+          } else {
+            parts.push(parseXmlCard(raw))
+          }
           break
         }
         case 'forward': {
           const forwardId = (seg as any).data?.id
-          let preview = ''
-          let msgCount = 0
-          const previewMessages: Array<{ senderName: string; text: string }> = []
-
-          if (forwardId && onebotClient && typeof onebotClient.callAction === 'function') {
-            try {
-              const resp = await onebotClient.callAction('get_forward_msg', { id: forwardId })
-              const fwdData = resp?.data?.messages || resp?.data
-              if (Array.isArray(fwdData)) {
-                msgCount = fwdData.length
-                const sampleNodes = fwdData.slice(0, 10)
-                const sampleStrs: string[] = []
-                for (const node of sampleNodes) {
-                  const parsed = parseForwardNodeToText(node, {
-                    groupId: event.group_id,
-                    messageId: event.message_id,
-                  })
-                  if (parsed.imageRefs.length > 0) {
-                    imageRefs.push(...parsed.imageRefs)
-                  }
-                  previewMessages.push({
-                    senderName: parsed.senderName,
-                    text: parsed.text,
-                  })
-                  const shortText = parsed.text.length > 50 ? parsed.text.slice(0, 50) + '...' : parsed.text
-                  sampleStrs.push(`${parsed.senderName}: ${shortText}`)
-                }
-                preview = sampleStrs.slice(0, 3).join('; ')
-              }
-            } catch {
-              // Ignore failure to fetch forward details
-            }
-          }
-
-          const ref = mediaRefStore.saveForward({
-            forwardId: String(forwardId),
-            messagesCount: msgCount,
-            summary: preview,
-            previewMessages,
-            groupId: event.group_id,
-            senderId: event.user_id,
-            messageId: event.message_id,
-          })
-
-          const countStr = msgCount > 0 ? ` (共 ${msgCount} 条)` : ''
-          const prevStr = preview ? ` 概要: ${preview}` : ''
-          parts.push(`[合并转发${countStr}${prevStr} ref:${ref}]`)
+          await handleForwardSegment(forwardId)
           break
         }
         case 'reply': {
@@ -931,7 +1115,7 @@ export class GroupHistoryBuffer {
       if (cqMatch) replyMsgId = cqMatch[1]
     }
 
-    return { text, imageRefs, replyMsgId }
+    return { text, imageRefs, extraRefs, replyMsgId }
   }
 
   /**
@@ -1374,8 +1558,12 @@ export class GroupHistoryBuffer {
       this.buffers.set(gid, list)
     }
     list.push(buffered)
+    this.pinMessageRefs(buffered)
     if (list.length > this.hardCapacity) {
-      list.splice(0, list.length - this.hardCapacity)
+      const removed = list.splice(0, list.length - this.hardCapacity)
+      for (const m of removed) {
+        this.unpinMessageRefs(m)
+      }
     }
   }
 
@@ -1453,6 +1641,7 @@ export class GroupHistoryBuffer {
     }
 
     list.push(buffered)
+    this.pinMessageRefs(buffered)
     if (list.length > this.hardCapacity) {
       const removed = list.splice(0, list.length - this.hardCapacity)
       for (const m of removed) {

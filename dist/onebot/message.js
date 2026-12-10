@@ -364,13 +364,17 @@ export async function oneBotToUserMessage(event, options = {}) {
                 const quotedResp = await options.onebot.callAction('get_msg', { message_id: Number(quotedMsgId) });
                 const quotedData = quotedResp?.data;
                 if (quotedData && Array.isArray(quotedData.message)) {
+                    const qSenderId = quotedData.sender?.user_id;
                     let quotedText = '';
                     for (const qSeg of quotedData.message) {
                         if (qSeg.type === 'text') {
                             quotedText += qSeg.data?.text || '';
                         }
                         else if (qSeg.type === 'image') {
-                            imageSegments.push(qSeg);
+                            imageSegments.push({
+                                ...qSeg,
+                                _quoteMeta: { senderId: qSenderId, messageId: quotedMsgId },
+                            });
                         }
                         else if (qSeg.type === 'video') {
                             const file = qSeg.data?.file || qSeg.data?.url || '';
@@ -390,6 +394,9 @@ export async function oneBotToUserMessage(event, options = {}) {
                                 name: displayLabel,
                                 ext,
                                 fileSize: Number(qSeg.data?.file_size || qSeg.data?.size || 0) || undefined,
+                                groupId: event.group_id,
+                                senderId: qSenderId,
+                                messageId: quotedMsgId,
                             });
                             quotedText += ` [视频:${displayLabel} ref:${ref}] `;
                         }
@@ -401,6 +408,9 @@ export async function oneBotToUserMessage(event, options = {}) {
                                 file,
                                 url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
                                 duration: duration || undefined,
+                                groupId: event.group_id,
+                                senderId: qSenderId,
+                                messageId: quotedMsgId,
                             });
                             const durStr = duration > 0 ? ` (${duration}秒)` : '';
                             quotedText += ` [语音${durStr} ref:${ref}] `;
@@ -430,6 +440,9 @@ export async function oneBotToUserMessage(event, options = {}) {
                                 name: displayLabel,
                                 ext,
                                 fileSize: size,
+                                groupId: event.group_id,
+                                senderId: qSenderId,
+                                messageId: quotedMsgId,
                             });
                             quotedText += ` [文件:${displayLabel}${sizeStr} ref:${ref}] `;
                         }
@@ -579,12 +592,13 @@ export async function oneBotToUserMessage(event, options = {}) {
         const refId = (rawTarget || `img_${idx}`).slice(-8);
         if (idx < recentStartIndex) {
             // Exceeded recent image cap -> register ref and downgrade to placeholder
+            const qMeta = seg._quoteMeta;
             const downgradedRef = mediaRefStore.saveImage({
                 url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
                 file: seg.data?.file,
                 groupId: event.group_id,
-                senderId: event.user_id,
-                messageId: event.message_id,
+                senderId: qMeta?.senderId ?? event.user_id,
+                messageId: qMeta?.messageId ?? event.message_id,
             });
             rawText += ` [图片 ref:${downgradedRef}（历史图片已转为引用）] `;
             continue;
@@ -650,14 +664,15 @@ export async function oneBotToUserMessage(event, options = {}) {
         }
         const base64 = buf.toString('base64');
         // 同时注册并持久缓存到 refStore 中，并将 ref 附着到图片块供当前轮次视觉锚定与工具调用传参
+        const qMeta = seg._quoteMeta;
         const savedRef = mediaRefStore.saveImage({
             url: typeof rawTarget === 'string' && rawTarget.startsWith('http') ? rawTarget : undefined,
             file: seg.data?.file,
             base64,
             mimeType: finalMime,
             groupId: event.group_id,
-            senderId: event.user_id,
-            messageId: event.message_id,
+            senderId: qMeta?.senderId ?? event.user_id,
+            messageId: qMeta?.messageId ?? event.message_id,
         });
         contents.push({
             type: 'image',

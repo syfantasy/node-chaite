@@ -94,6 +94,8 @@ export interface BufferedMessage {
     text: string;
     tokens: number;
     imageRefs?: string[];
+    /** 非图片或被摘要截断的媒体 ref（vid_/voice_/file_/fwd_），用于与消息同生命周期 pin/unpin */
+    extraRefs?: string[];
     replyMsgId?: string | number;
     quotedPrefix?: string;
 }
@@ -102,7 +104,7 @@ export declare function parseCqMessageToSegments(content: string): Array<{
     data: Record<string, any>;
 }>;
 /**
- * 解析合并转发消息中的单条消息节点，将文本及多媒体（图片、视频、文件、语音）提取并生成对应 ref
+ * 解析合并转发消息中的单条消息节点，将文本及多媒体（图片、视频、文件、语音、嵌套转发、卡片）提取并生成对应 ref
  */
 export declare function parseForwardNodeToText(node: any, meta?: {
     groupId?: number | string;
@@ -111,6 +113,7 @@ export declare function parseForwardNodeToText(node: any, meta?: {
     senderName: string;
     text: string;
     imageRefs: string[];
+    mediaRefs: string[];
 };
 export declare class GroupHistoryBuffer {
     private buffers;
@@ -140,14 +143,20 @@ export declare class GroupHistoryBuffer {
         age?: number;
         sex?: string;
     }>;
+    private collectMessageRefs;
     private pinMessageRefs;
     private unpinMessageRefs;
+    /**
+     * 截断摘要文本，同时避免将形如 `[图片 ref:img_xxxx]` 的 ref 占位符从中截断
+     */
+    private truncateSummaryPreservingRefs;
     /**
      * 解析消息中的引用回复，返回双轨前缀（流水内回复 vs 远古历史引用）及新捕获的多媒体
      */
     resolveQuotePrefix(groupId: string | number, replyMsgId: string | number, onebotClient?: any): Promise<{
         prefix: string;
         newImageRefs: string[];
+        newExtraRefs: string[];
     }>;
     /**
      * Process and append an incoming OneBot group message to the buffer
