@@ -179,6 +179,16 @@ export declare class GroupHistoryBuffer {
         messageId?: string | number;
     }): void;
     /**
+     * 统一拦截并登记 Bot 经由适配器发出的群聊媒体消息（语音/视频/文件/图片），
+     * 自动写入 mediaRefStore 并在群聊流水中追加占位记录，避免各工具漏记上下文。
+     */
+    recordBotOutboundMedia(groupId: string | number, data: {
+        botUin?: string | number;
+        name?: string;
+        messageId?: string | number;
+        segments: any;
+    }): string[];
+    /**
      * Append custom/action message (e.g. poke, system notice, plugin action) to group buffer
      */
     recordCustomMessage(groupId: string | number, data: {

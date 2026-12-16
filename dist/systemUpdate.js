@@ -302,7 +302,8 @@ export function restartProcess(hostDir = process.cwd(), delayMs = 1500) {
         const hasSupervisor = Boolean(process.env.pm_id !== undefined ||
             process.env.PM2_HOME ||
             process.env.INVOCATION_ID ||
-            process.env.SUPERVISOR_ENABLED);
+            process.env.SUPERVISOR_ENABLED ||
+            fs.existsSync(path.resolve(hostDir, '.supervised')));
         if (hasSupervisor) {
             console.log('[System Update] 检测到外部守护进程 (PM2 / Systemd)，退出由守护拉起...');
             process.exit(0);

@@ -361,7 +361,8 @@ export function restartProcess(hostDir = process.cwd(), delayMs = 1500): void {
       process.env.pm_id !== undefined ||
       process.env.PM2_HOME ||
       process.env.INVOCATION_ID ||
-      process.env.SUPERVISOR_ENABLED
+      process.env.SUPERVISOR_ENABLED ||
+      fs.existsSync(path.resolve(hostDir, '.supervised'))
     )
 
     if (hasSupervisor) {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import axios from 'axios';
 import { detectSupportedImageMime, optimizeGifBuffer } from './message.js';
 import { getConfig } from '../config.js';
@@ -202,11 +203,45 @@ class MediaRefStore {
                 return raw.slice(7);
             return raw;
         };
+        const materializeBase64 = (rawFile, refId, fallbackExt = 'bin') => {
+            if (!rawFile)
+                return null;
+            let b64 = '';
+            let ext = fallbackExt;
+            if (rawFile.startsWith('base64://')) {
+                b64 = rawFile.slice('base64://'.length);
+            }
+            else {
+                const m = rawFile.match(/^data:[^/;]+\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+                if (m) {
+                    ext = m[1].replace(/^mpeg$/i, 'mp3').replace(/^x-wav$/i, 'wav');
+                    b64 = m[2];
+                }
+            }
+            if (!b64)
+                return null;
+            try {
+                const tmpDir = path.join(process.cwd(), 'data', '.media_tmp');
+                fs.mkdirSync(tmpDir, { recursive: true });
+                const outPath = path.join(tmpDir, `ref_${refId || Date.now()}.${ext}`);
+                if (!fs.existsSync(outPath)) {
+                    fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+                }
+                return { file: outPath, ext };
+            }
+            catch {
+                return null;
+            }
+        };
         if (item.type === 'video') {
             const v = item;
             let url = v.url;
             if (!url && v.file?.startsWith('http')) {
                 url = v.file;
+            }
+            const mat = !url ? materializeBase64(v.file, item.ref, v.ext || 'mp4') : null;
+            if (mat) {
+                return { file: mat.file, rawFile: v.file, name: v.name, ext: mat.ext };
             }
             const localPath = normalizeLocalPath(v.file);
             if (!url && localPath && (v.file?.startsWith('file://') || fs.existsSync(localPath))) {
@@ -229,6 +264,10 @@ class MediaRefStore {
             let url = f.url;
             if (!url && f.file?.startsWith('http')) {
                 url = f.file;
+            }
+            const mat = !url ? materializeBase64(f.file, item.ref, f.ext || 'bin') : null;
+            if (mat) {
+                return { file: mat.file, rawFile: f.file, name: f.name, ext: mat.ext };
             }
             const localPath = normalizeLocalPath(f.file);
             if (!url && localPath && (f.file?.startsWith('file://') || fs.existsSync(localPath))) {
@@ -258,6 +297,10 @@ class MediaRefStore {
             let url = vc.url;
             if (!url && vc.file?.startsWith('http')) {
                 url = vc.file;
+            }
+            const mat = !url ? materializeBase64(vc.file, item.ref, 'bin') : null;
+            if (mat) {
+                return { file: mat.file, rawFile: vc.file, ext: mat.ext };
             }
             const localPath = normalizeLocalPath(vc.file);
             if (!url && localPath && (vc.file?.startsWith('file://') || fs.existsSync(localPath))) {

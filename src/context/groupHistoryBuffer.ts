@@ -1557,6 +1557,28 @@ export class GroupHistoryBuffer {
       list = []
       this.buffers.set(gid, list)
     }
+
+    // 去重：若 2 秒内已由出站拦截自动记录了纯图片占位符，且工具随后手动补记了带自有 ref 的图片占位符，则就地替换避免重复
+    const singleImgRe = /^\[图片 ref:img_[a-zA-Z0-9_]+\]$/
+    const last = list[list.length - 1]
+    if (
+      last &&
+      last.role === 'bot' &&
+      Math.abs(buffered.rawTime - last.rawTime) <= 2 &&
+      singleImgRe.test(last.text) &&
+      singleImgRe.test(buffered.text)
+    ) {
+      this.unpinMessageRefs(last)
+      last.text = buffered.text
+      last.tokens = buffered.tokens
+      if (data.name) {
+        last.nickname = data.name
+        last.card = data.name
+      }
+      this.pinMessageRefs(last)
+      return
+    }
+
     list.push(buffered)
     this.pinMessageRefs(buffered)
     if (list.length > this.hardCapacity) {
@@ -1565,6 +1587,126 @@ export class GroupHistoryBuffer {
         this.unpinMessageRefs(m)
       }
     }
+  }
+
+  /**
+   * 统一拦截并登记 Bot 经由适配器发出的群聊媒体消息（语音/视频/文件/图片），
+   * 自动写入 mediaRefStore 并在群聊流水中追加占位记录，避免各工具漏记上下文。
+   */
+  recordBotOutboundMedia(
+    groupId: string | number,
+    data: {
+      botUin?: string | number
+      name?: string
+      messageId?: string | number
+      segments: any
+    }
+  ): string[] {
+    const rawSegs = data?.segments
+    const segList: Array<{ type?: string; data?: Record<string, any> }> = []
+
+    if (Array.isArray(rawSegs)) {
+      segList.push(...rawSegs)
+    } else if (typeof rawSegs === 'string' && rawSegs.includes('[CQ:')) {
+      const cqRe = /\[CQ:(record|video|image|file),([^\]]+)\]/g
+      let m: RegExpExecArray | null
+      while ((m = cqRe.exec(rawSegs)) !== null) {
+        const segData: Record<string, string> = {}
+        for (const pair of m[2].split(',')) {
+          const eqIdx = pair.indexOf('=')
+          if (eqIdx > 0) {
+            segData[pair.slice(0, eqIdx).trim()] = pair.slice(eqIdx + 1).trim()
+          }
+        }
+        segList.push({ type: m[1], data: segData })
+      }
+    }
+
+    if (segList.length === 0) return []
+
+    const gid = String(groupId)
+    const botUin = data.botUin || 'bot'
+    const messageId = data.messageId
+    const placeholders: string[] = []
+    const refs: string[] = []
+
+    for (const seg of segList) {
+      if (!seg || typeof seg !== 'object') continue
+      const segType = seg.type
+      const d = seg.data || {}
+      const rawFile = typeof d.file === 'string' ? d.file.trim() : ''
+      const rawUrl = typeof d.url === 'string' ? d.url.trim() : ''
+      const httpUrl = rawUrl || (rawFile.startsWith('http://') || rawFile.startsWith('https://') ? rawFile : undefined)
+
+      if (segType === 'record' && (rawFile || httpUrl)) {
+        const ref = mediaRefStore.saveVoice({
+          file: rawFile || undefined,
+          url: httpUrl,
+          groupId: gid,
+          senderId: botUin,
+          messageId,
+        })
+        refs.push(ref)
+        placeholders.push(`[语音 ref:${ref}]`)
+      } else if (segType === 'video' && (rawFile || httpUrl)) {
+        const ref = mediaRefStore.saveVideo({
+          file: rawFile || undefined,
+          url: httpUrl,
+          name: typeof d.name === 'string' ? d.name : undefined,
+          groupId: gid,
+          senderId: botUin,
+          messageId,
+        })
+        refs.push(ref)
+        placeholders.push(`[视频 ref:${ref}]`)
+      } else if (segType === 'file' && (rawFile || httpUrl)) {
+        const fileName = typeof d.name === 'string' && d.name.trim() ? d.name.trim() : '文件'
+        const ref = mediaRefStore.saveFile({
+          file: rawFile || undefined,
+          url: httpUrl,
+          name: fileName,
+          groupId: gid,
+          senderId: botUin,
+          messageId,
+        })
+        refs.push(ref)
+        placeholders.push(`[文件:${fileName} ref:${ref}]`)
+      } else if (segType === 'image' && (rawFile || httpUrl)) {
+        let base64: string | undefined
+        let mimeType: string | undefined
+        if (rawFile.startsWith('base64://')) {
+          base64 = rawFile.slice('base64://'.length)
+        } else {
+          const dm = rawFile.match(/^data:(image\/[^;]+);base64,(.+)$/i)
+          if (dm) {
+            mimeType = dm[1]
+            base64 = dm[2]
+          }
+        }
+        const ref = mediaRefStore.saveImage({
+          file: base64 ? undefined : (rawFile || undefined),
+          url: httpUrl,
+          base64,
+          mimeType,
+          groupId: gid,
+          senderId: botUin,
+          messageId,
+        })
+        refs.push(ref)
+        placeholders.push(`[图片 ref:${ref}]`)
+      }
+    }
+
+    if (placeholders.length > 0) {
+      this.recordBotMessage(gid, {
+        botUin,
+        name: data.name || 'Bot',
+        text: placeholders.join(' '),
+        messageId,
+      })
+    }
+
+    return refs
   }
 
   /**
