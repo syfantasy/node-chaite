@@ -241,7 +241,9 @@ if (img) {
 2. **引用回复 (`quoteReply`) 可配置**:
    - 默认不追加引用回复，只有在具体预设中显式勾选 `quoteReply: true` 时才引用群友消息。
 3. **全局对象暴露与回流规范**:
-   - 启动时挂载 `globalThis.mediaRefStore`、`globalThis.groupHistoryBuffer` 和 `globalThis.onebotClient`，方便任意脚本与工具直接访问；工具在自主发送图片/合并转发后，应通过 `groupHistoryBuffer.recordBotMessage` 将媒体 Ref 闭环回流到群聊流水中，保障多模态上下文时序完整。
+   - 启动时挂载 `globalThis.mediaRefStore`、`globalThis.groupHistoryBuffer` 和 `globalThis.onebotClient`，方便任意脚本与工具直接访问。
+   - **出站媒体自动登记 (`recordBotOutboundMedia`)**：OneBot 适配器在 `send_msg` / `send_group_msg` 发送成功后会自动调用 `groupHistoryBuffer.recordBotOutboundMedia()`，将出站消息中的 `record`、`video`、`file`、`image` 段统一写入 `mediaRefStore` 并追加占位符（如 `[语音 ref:voice_xxx]`）到群聊流水（同时 `pin` 锁定生命周期）；`mediaRefStore.resolveMedia()` 亦原生支持 `base64://` 与 `data:...;base64,...` 临时落盘解析。
+   - 工具若需自定义 `ref` 名称、合并转发卡片摘要或状态提示，仍可显式调用 `groupHistoryBuffer.recordBotMessage`（2 秒内纯图片占位符会自动就地去重替换，不会产生重复记录）。
 
 ---
 
