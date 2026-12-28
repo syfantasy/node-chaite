@@ -62,6 +62,8 @@ export declare class GroupMessageRefStore {
     private turnRefs;
     private idRefs;
     static getInstance(): GroupMessageRefStore;
+    private static readonly MAX_GROUPS;
+    private static readonly MAX_MESSAGES_PER_GROUP;
     registerTurn(groupId: string | number, messages: EphemeralGroupMessage[]): void;
     appendMessage(groupId: string | number, message: EphemeralGroupMessage): void;
     /**
@@ -126,6 +128,7 @@ export declare class GroupHistoryBuffer {
     constructor();
     private getGroupFilePath;
     private loadFromDisk;
+    private sanitizeExpiredMediaRefs;
     private schedulePersist;
     private flushDirtyToDisk;
     flushSync(): void;

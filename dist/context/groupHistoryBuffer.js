@@ -17,11 +17,23 @@ export class GroupMessageRefStore {
         }
         return GroupMessageRefStore.instance;
     }
+    static { this.MAX_GROUPS = 200; }
+    static { this.MAX_MESSAGES_PER_GROUP = 500; }
     registerTurn(groupId, messages) {
         const gid = String(groupId);
+        if (!this.turnRefs.has(gid) && this.turnRefs.size >= GroupMessageRefStore.MAX_GROUPS) {
+            const oldestGid = this.turnRefs.keys().next().value;
+            if (oldestGid !== undefined) {
+                this.turnRefs.delete(oldestGid);
+                this.idRefs.delete(oldestGid);
+            }
+        }
         const seqMap = new Map();
         const idMap = new Map();
-        for (const m of messages) {
+        const slice = messages.length > GroupMessageRefStore.MAX_MESSAGES_PER_GROUP
+            ? messages.slice(-GroupMessageRefStore.MAX_MESSAGES_PER_GROUP)
+            : messages;
+        for (const m of slice) {
             seqMap.set(m.seq, m);
             if (m.messageId !== undefined && m.messageId !== null && m.messageId !== '') {
                 idMap.set(String(m.messageId), m);
@@ -35,6 +47,13 @@ export class GroupMessageRefStore {
         let seqMap = this.turnRefs.get(gid);
         let idMap = this.idRefs.get(gid);
         if (!seqMap) {
+            if (this.turnRefs.size >= GroupMessageRefStore.MAX_GROUPS) {
+                const oldestGid = this.turnRefs.keys().next().value;
+                if (oldestGid !== undefined) {
+                    this.turnRefs.delete(oldestGid);
+                    this.idRefs.delete(oldestGid);
+                }
+            }
             seqMap = new Map();
             this.turnRefs.set(gid, seqMap);
         }
@@ -45,6 +64,16 @@ export class GroupMessageRefStore {
         seqMap.set(message.seq, message);
         if (message.messageId !== undefined && message.messageId !== null && message.messageId !== '') {
             idMap.set(String(message.messageId), message);
+        }
+        if (seqMap.size > GroupMessageRefStore.MAX_MESSAGES_PER_GROUP) {
+            const oldestSeq = seqMap.keys().next().value;
+            if (oldestSeq !== undefined) {
+                const removed = seqMap.get(oldestSeq);
+                seqMap.delete(oldestSeq);
+                if (removed?.messageId !== undefined && removed.messageId !== null && removed.messageId !== '') {
+                    idMap.delete(String(removed.messageId));
+                }
+            }
         }
     }
     /**
@@ -406,9 +435,12 @@ export class GroupHistoryBuffer {
                     const trimmed = messages.length > this.hardCapacity
                         ? messages.slice(-this.hardCapacity)
                         : messages;
-                    this.buffers.set(gid, trimmed);
+                    // 重启后 mediaRefStore 为空，清理磁盘恢复消息中的失效“幽灵媒体 ref”，
+                    // 防止模型看到旧 ref 后调用 ask_about_image / ask_about_media / SendRef 报错
+                    const sanitized = trimmed.map((m) => this.sanitizeExpiredMediaRefs(m));
+                    this.buffers.set(gid, sanitized);
                     loadedGroups++;
-                    loadedMessages += trimmed.length;
+                    loadedMessages += sanitized.length;
                 }
                 catch (err) {
                     console.warn(`[GroupHistoryBuffer] Failed to load ${file}:`, err?.message || err);
@@ -421,6 +453,26 @@ export class GroupHistoryBuffer {
         catch (err) {
             console.warn('[GroupHistoryBuffer] Failed to scan persist dir:', err?.message || err);
         }
+    }
+    sanitizeExpiredMediaRefs(msg) {
+        if (!msg)
+            return msg;
+        const replaceStaleRefs = (str) => {
+            if (!str || !str.includes('ref:'))
+                return str;
+            return str.replace(/\bref:([a-zA-Z0-9_]+)/g, (full, refId) => {
+                return mediaRefStore.get(refId) ? full : '已过期';
+            });
+        };
+        const nextText = replaceStaleRefs(msg.text) ?? msg.text;
+        const nextImageRefs = Array.isArray(msg.imageRefs)
+            ? msg.imageRefs.filter((r) => Boolean(mediaRefStore.get(r)))
+            : msg.imageRefs;
+        return {
+            ...msg,
+            text: nextText,
+            ...(nextImageRefs !== undefined ? { imageRefs: nextImageRefs } : {}),
+        };
     }
     schedulePersist(groupId) {
         this.dirtyGroups.add(groupId);
@@ -515,16 +567,19 @@ export class GroupHistoryBuffer {
     getCachedMemberMeta(groupId, userId) {
         const key = `${String(groupId)}:${String(userId)}`;
         const cached = this.memberMetaCache.get(key);
-        if (cached && Date.now() < cached.expire) {
-            return {
-                card: cached.card,
-                nickname: cached.nickname,
-                cardFetched: cached.cardFetched,
-                title: cached.title,
-                level: cached.level,
-                age: cached.age,
-                sex: cached.sex,
-            };
+        if (cached) {
+            if (Date.now() < cached.expire) {
+                return {
+                    card: cached.card,
+                    nickname: cached.nickname,
+                    cardFetched: cached.cardFetched,
+                    title: cached.title,
+                    level: cached.level,
+                    age: cached.age,
+                    sex: cached.sex,
+                };
+            }
+            this.memberMetaCache.delete(key);
         }
         return undefined;
     }
@@ -581,6 +636,19 @@ export class GroupHistoryBuffer {
                 const level = res.data.level || res.data.qq_level || undefined;
                 const age = res.data.age !== undefined && res.data.age !== null ? Number(res.data.age) : undefined;
                 const sex = res.data.sex || undefined;
+                const now = Date.now();
+                if (this.memberMetaCache.size >= 2000) {
+                    for (const [k, v] of this.memberMetaCache.entries()) {
+                        if (v.expire <= now)
+                            this.memberMetaCache.delete(k);
+                    }
+                    while (this.memberMetaCache.size >= 2000) {
+                        const oldestKey = this.memberMetaCache.keys().next().value;
+                        if (oldestKey === undefined)
+                            break;
+                        this.memberMetaCache.delete(oldestKey);
+                    }
+                }
                 this.memberMetaCache.set(key, {
                     card,
                     nickname,
@@ -589,7 +657,7 @@ export class GroupHistoryBuffer {
                     level,
                     age,
                     sex,
-                    expire: Date.now() + 5 * 60 * 1000, // 5 minutes cache
+                    expire: now + 5 * 60 * 1000, // 5 minutes cache
                 });
                 return { card, nickname, cardFetched: hasCardField, title, level, age, sex };
             }

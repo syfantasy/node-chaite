@@ -22,13 +22,13 @@ router.post('/login', async (req: Request<object, object, LoginRequest>, res: Re
 
   if (isStaticValid || isDynamicValid) {
     const key = authKey || (authHandler ? authHandler.generateToken(0, true) : 'chaite-key')
-    Chaite.getInstance().getLogger().info('Login success, generating token ' + key)
+    Chaite.getInstance().getLogger().info('Login success, generating JWT token')
     config.setAuthKey(key)
     const token = FrontEndAuthHandler.generateJWT(key)
     res.status(200)
       .json(ChaiteResponse.ok({
         token: token,
-        expiresIn: 7 * 24 * 60 * 60,
+        expiresIn: 30 * 24 * 60 * 60,
       }))
   } else {
     res.status(401)

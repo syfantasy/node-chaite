@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec as execCb, spawn } from 'node:child_process';
+import { exec as execCb, execFile as execFileCb, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 const exec = promisify(execCb);
+const execFile = promisify(execFileCb);
+const SAFE_REPO_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+const SAFE_GIT_REF = /^[a-zA-Z0-9._\/-]+$/;
 /** 依赖里可能出现的名字：宿主自己安装时可以叫 chaite，也可以直接引 scoped 名 */
 const DEP_NAMES = ['chaite', '@syfantasy/chaite'];
 /** 默认 GitHub 仓库（当宿主写的是 npm 版本号、拿不到 owner/repo 时兜底） */
@@ -35,8 +38,11 @@ export function parseGithubSpec(spec) {
 }
 /** 远端 HEAD 的 commit（GitHub 直接 ls-remote，不需要 token） */
 export async function fetchLatestCommit(owner, repo) {
+    if (!SAFE_REPO_SEGMENT.test(owner) || !SAFE_REPO_SEGMENT.test(repo)) {
+        return '';
+    }
     try {
-        const { stdout } = await exec(`git ls-remote https://github.com/${owner}/${repo}.git HEAD`, { timeout: 20000 });
+        const { stdout } = await execFile('git', ['ls-remote', `https://github.com/${owner}/${repo}.git`, 'HEAD'], { timeout: 20000 });
         return (stdout || '').trim().split(/\s+/)[0] || '';
     }
     catch {
@@ -147,6 +153,10 @@ async function run(cmd, cwd) {
     const { stdout, stderr } = await exec(cmd, { cwd, maxBuffer: 20 * 1024 * 1024, timeout: 10 * 60 * 1000 });
     return `${stdout || ''}${stderr || ''}`.trim();
 }
+async function runGit(args, cwd) {
+    const { stdout, stderr } = await execFile('git', args, { cwd, maxBuffer: 20 * 1024 * 1024, timeout: 10 * 60 * 1000 });
+    return `${stdout || ''}${stderr || ''}`.trim();
+}
 /** 独立部署版：本仓库就是 Chaite，git pull 即可（dist 与 frontend 已随仓库分发） */
 async function updateStandalone(hostDir) {
     if (!fs.existsSync(path.resolve(hostDir, '.git'))) {
@@ -162,15 +172,15 @@ async function updateStandalone(hostDir) {
     let command = 'git pull';
     let log = '';
     try {
-        log = await run(command, hostDir);
+        log = await runGit(['pull'], hostDir);
     }
     catch (err) {
         const first = `${err?.stderr || ''}${err?.stdout || ''}`.trim() || err?.message || '';
-        const branch = (await run('git rev-parse --abbrev-ref HEAD', hostDir).catch(() => '')).trim();
-        if (branch) {
+        const branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], hostDir).catch(() => '')).trim();
+        if (branch && SAFE_GIT_REF.test(branch) && !branch.startsWith('-')) {
             command = `git pull origin ${branch}`;
             try {
-                log = await run(command, hostDir);
+                log = await runGit(['pull', 'origin', branch], hostDir);
             }
             catch (err2) {
                 const detail = `${err2?.stderr || ''}${err2?.stdout || ''}`.trim() || err2?.message || String(err2);

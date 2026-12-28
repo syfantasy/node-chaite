@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createApp, Chaite, ChaiteResponse, GlobalConfig, FrontEndAuthHandler, } from './core/index.js';
+import { authenticateToken } from './core/controllers/middlewares.js';
 import { getConfig, saveConfig } from './config.js';
 import { CHAITE_COMMANDS } from './commands.js';
 import { pluginManager } from './plugin/index.js';
@@ -14,6 +16,28 @@ const cwd = process.cwd();
 // 1. cwd 相对（本地开发 / 手动构建场景）
 // 2. 包根相对（随 npm 包发布的 frontend/build，保证以任意 cwd 通过 bin 启动时都能找到）
 const pkgRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+const PKG_VERSION = (() => {
+    try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf-8'));
+        return typeof pkg?.version === 'string' && pkg.version ? pkg.version : '2.1.0';
+    }
+    catch {
+        return '2.1.0';
+    }
+})();
+function isLoopbackRequest(req) {
+    if (req.headers?.['x-forwarded-for'])
+        return false;
+    const remote = String(req.socket?.remoteAddress || req.ip || '');
+    return remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+}
+function authenticateBridgeOrToken(req, res, next) {
+    if (isLoopbackRequest(req)) {
+        next();
+        return;
+    }
+    authenticateToken(req, res, next);
+}
 const frontendCandidates = [
     path.resolve(cwd, 'web/build'),
     path.resolve(cwd, 'web/dist'),
@@ -40,7 +64,8 @@ export function startWebServer(config) {
     const globalConfig = new GlobalConfig();
     globalConfig.setHost(config.web.host);
     globalConfig.setPort(config.web.port);
-    globalConfig.setAuthKey(config.web.adminToken || 'admin');
+    const initialAuthKey = (config.web.adminToken || '').trim() || crypto.randomBytes(24).toString('hex');
+    globalConfig.setAuthKey(initialAuthKey);
     Chaite.getInstance().setGlobalConfig(globalConfig);
     Chaite.getInstance().setFrontendAuthHandler(new CustomAuthHandler(config.web.adminToken));
     // Link Chaite custom config to runner config
@@ -192,6 +217,10 @@ export function startWebServer(config) {
         return newCfg;
     });
     const app = createApp((expressApp) => {
+        // 安全边界：所有管理与插件扩展路由统一要求管理员 JWT 鉴权
+        expressApp.use('/api/memories', authenticateToken);
+        expressApp.use('/api/memory', authenticateToken);
+        expressApp.use('/api/plugins', authenticateToken);
         // Memory config & fallback routes (avoids 404/HTML alert on WebUI)
         expressApp.get('/api/memories/groups', async (_req, res) => {
             try {
@@ -490,24 +519,24 @@ export function startWebServer(config) {
                 }
                 curConfig.web.adminToken = inputToken;
                 saveConfig(curConfig);
+                globalConfig.setAuthKey(inputToken);
                 Chaite.getInstance().setFrontendAuthHandler(new CustomAuthHandler(inputToken));
                 console.log('[Server] 首次登录成功：已将管理密码初始化并保存至 config.json');
-                const authKey = globalConfig.getAuthKey() || 'chaite-key';
-                const token = FrontEndAuthHandler.generateJWT(authKey);
+                const token = FrontEndAuthHandler.generateJWT(inputToken);
                 return res.status(200).json(ChaiteResponse.ok({
                     token,
-                    expiresIn: 7 * 24 * 60 * 60,
+                    expiresIn: 30 * 24 * 60 * 60,
                     isFirstSetup: true,
                 }));
             }
             const isDynamicValid = authHandler ? authHandler.validateToken(inputToken) : false;
             const isStaticValid = expectedToken && inputToken === expectedToken;
             if (isStaticValid || isDynamicValid) {
-                const authKey = globalConfig.getAuthKey() || 'chaite-key';
+                const authKey = globalConfig.getAuthKey() || expectedToken;
                 const token = FrontEndAuthHandler.generateJWT(authKey);
                 res.status(200).json(ChaiteResponse.ok({
                     token,
-                    expiresIn: 7 * 24 * 60 * 60,
+                    expiresIn: 30 * 24 * 60 * 60,
                 }));
             }
             else {
@@ -515,7 +544,7 @@ export function startWebServer(config) {
             }
         });
         // 增强接口：修改管理密码
-        expressApp.post('/api/auth/change-password', async (req, res) => {
+        expressApp.post('/api/auth/change-password', authenticateToken, async (req, res) => {
             try {
                 const { oldPassword, newPassword } = req.body || {};
                 if (!newPassword || typeof newPassword !== 'string' || !newPassword.trim()) {
@@ -529,10 +558,12 @@ export function startWebServer(config) {
                         return res.status(403).json(ChaiteResponse.fail(null, '原密码错误，修改失败'));
                     }
                 }
-                curConfig.web.adminToken = newPassword.trim();
+                const nextPassword = newPassword.trim();
+                curConfig.web.adminToken = nextPassword;
                 saveConfig(curConfig);
-                Chaite.getInstance().setFrontendAuthHandler(new CustomAuthHandler(newPassword.trim()));
-                console.log('[Server] 管理员密码修改成功并已保存至 config.json');
+                globalConfig.setAuthKey(nextPassword);
+                Chaite.getInstance().setFrontendAuthHandler(new CustomAuthHandler(nextPassword));
+                console.log('[Server] 管理员密码修改成功并已保存至 config.json（旧会话已即时失效）');
                 return res.status(200).json(ChaiteResponse.okm({ success: true }, '密码修改成功，请使用新密码重新登录'));
             }
             catch (err) {
@@ -543,7 +574,7 @@ export function startWebServer(config) {
         // 自动更新 Chaite（自适应独立部署版或宿主依赖版）
         // 统一走 GitHub：依赖版不再嗅探 npm registry，直接按宿主 package.json 里的
         // github:owner/repo 重新解析安装；独立版仍是 git pull（dist/frontend 随仓库分发）。
-        expressApp.post('/api/system/update', async (_req, res) => {
+        expressApp.post('/api/system/update', authenticateToken, async (_req, res) => {
             try {
                 const result = await runSystemUpdate(process.cwd());
                 if (result.hasUpdate) {
@@ -563,7 +594,7 @@ export function startWebServer(config) {
             }
         });
         // 手动重启 Chaite
-        expressApp.post('/api/system/restart', async (_req, res) => {
+        expressApp.post('/api/system/restart', authenticateToken, async (_req, res) => {
             try {
                 restartProcess(process.cwd(), 1000);
                 return res.status(200).json(ChaiteResponse.okm({ restarting: true }, '服务正在重启，请稍候...'));
@@ -574,8 +605,9 @@ export function startWebServer(config) {
             }
         });
         // ==================== Bridge API (供外部 Bot / chatgpt-plugin 对接) ====================
+        // 仅允许本机回环（127.0.0.1 / ::1）直连或携带有效管理员 JWT 调用，禁止局域网/公网免密访问
         // 1. 旁路群聊消息流水录入
-        expressApp.post('/api/bridge/record', async (req, res) => {
+        expressApp.post('/api/bridge/record', authenticateBridgeOrToken, async (req, res) => {
             try {
                 const event = req.body?.event;
                 if (event && event.message_type === 'group' && event.group_id) {
@@ -588,7 +620,7 @@ export function startWebServer(config) {
             }
         });
         // 2. 对话处理网关
-        expressApp.post('/api/bridge/chat', async (req, res) => {
+        expressApp.post('/api/bridge/chat', authenticateBridgeOrToken, async (req, res) => {
             try {
                 const { text, event, presetId } = req.body || {};
                 if (!event) {
@@ -662,7 +694,7 @@ export function startWebServer(config) {
             }
         });
         // 3. 重置对话上下文
-        expressApp.post('/api/bridge/reset', async (req, res) => {
+        expressApp.post('/api/bridge/reset', authenticateBridgeOrToken, async (req, res) => {
             try {
                 const { groupId } = req.body || {};
                 if (groupId) {
@@ -674,10 +706,13 @@ export function startWebServer(config) {
                 res.status(500).json(ChaiteResponse.fail(null, err?.message || '重置失败'));
             }
         });
-        // 4. 获取免密进入 Web 管理面板的 Token
-        expressApp.get('/api/bridge/panel-token', async (_req, res) => {
+        // 4. 获取免密进入 Web 管理面板的 Token（严格限制本机回环或已认证请求）
+        expressApp.get('/api/bridge/panel-token', authenticateBridgeOrToken, async (_req, res) => {
             try {
-                const authKey = globalConfig.getAuthKey() || 'chaite-key';
+                const authKey = globalConfig.getAuthKey();
+                if (!authKey) {
+                    return res.status(500).json(ChaiteResponse.fail(null, 'Auth key not initialized'));
+                }
                 const token = FrontEndAuthHandler.generateJWT(authKey);
                 res.status(200).json(ChaiteResponse.ok({ token }));
             }
@@ -687,11 +722,11 @@ export function startWebServer(config) {
         });
         // 5. 健康检查
         expressApp.get('/api/bridge/status', async (_req, res) => {
-            res.status(200).json(ChaiteResponse.ok({ status: 'online', version: '2.0.0' }));
+            res.status(200).json(ChaiteResponse.ok({ status: 'online', version: PKG_VERSION }));
         });
         // 6. 预设触发词列表（供宿主适配器在 @/命令前缀之外实现"喊触发词"唤醒；
-        //    无鉴权，与 bridge 系列保持一致）
-        expressApp.get('/api/bridge/preset-triggers', async (_req, res) => {
+        //    仅限本机回环或已认证请求）
+        expressApp.get('/api/bridge/preset-triggers', authenticateBridgeOrToken, async (_req, res) => {
             try {
                 const storageCtx = globalThis.chaiteStorageCtx || getStorageContext();
                 const presets = storageCtx?.presetManager ? await storageCtx.presetManager.listInstances() : [];
@@ -712,7 +747,7 @@ export function startWebServer(config) {
         });
         // 指令注册表（单一来源见 src/commands.ts）：宿主适配器据此把命中
         // 指令的消息原样转发到 /api/bridge/chat，由 handleMessage 执行。
-        expressApp.get('/api/bridge/commands', async (_req, res) => {
+        expressApp.get('/api/bridge/commands', authenticateBridgeOrToken, async (_req, res) => {
             try {
                 const cfg = getConfig();
                 res.status(200).json(ChaiteResponse.ok({

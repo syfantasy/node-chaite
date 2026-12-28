@@ -2,14 +2,27 @@ import { AbstractHistoryManager } from '../types/index.js';
 export class InMemoryHistoryManager extends AbstractHistoryManager {
     constructor() {
         super();
+        this.maxConversations = 500;
+        this.maxMessagesPerConversation = 200;
         this.name = 'InMemoryHistoryManager';
         this.cache = new Map();
     }
     async saveHistory(message, conversationId) {
         if (!this.cache.has(conversationId)) {
+            if (this.cache.size >= this.maxConversations) {
+                const oldestConv = this.cache.keys().next().value;
+                if (oldestConv !== undefined)
+                    this.cache.delete(oldestConv);
+            }
             this.cache.set(conversationId, new Map());
         }
-        this.cache.get(conversationId)?.set(message.id, message);
+        const convMap = this.cache.get(conversationId);
+        convMap.set(message.id, message);
+        if (convMap.size > this.maxMessagesPerConversation) {
+            const oldestMsg = convMap.keys().next().value;
+            if (oldestMsg !== undefined)
+                convMap.delete(oldestMsg);
+        }
     }
     async getHistory(messageId, conversationId) {
         if (!conversationId) {

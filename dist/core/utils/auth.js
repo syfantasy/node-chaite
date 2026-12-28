@@ -8,9 +8,10 @@ export class FrontEndAuthHandler {
         const token = `${timestamp}-${randomString}`;
         if (!onetime) {
             this.token = token;
-            setTimeout(() => {
+            const timer = setTimeout(() => {
                 this.token = null;
             }, timeout * 1000);
+            timer.unref?.();
         }
         return token;
     }
@@ -22,7 +23,7 @@ export class FrontEndAuthHandler {
         return false;
     }
     static generateJWT(key) {
-        return jwt.sign({ key }, key, { expiresIn: '30d' });
+        return jwt.sign({ role: 'admin' }, key, { expiresIn: '30d' });
     }
     static validateJWT(key, token) {
         try {

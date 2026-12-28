@@ -58,7 +58,103 @@ class MediaRefStore {
         this.pinnedRefs = new Map();
         this.maxItems = 1000;
         this.maxCacheBytes = 48 * 1024 * 1024; // 48MB soft cap for in-memory base64 cache
+        this.maxTmpDirBytes = 128 * 1024 * 1024; // 128MB cap for data/.media_tmp
+        this.spillBase64Threshold = 256 * 1024; // >256KB inline base64 spills to disk tmp
         this.ttlMs = 12 * 60 * 60 * 1000; // 12 hours for unpinned fallback
+        this.lastTtlSweepAt = 0;
+        this.lastTmpSweepAt = 0;
+    }
+    getMediaTmpDir() {
+        return path.join(process.cwd(), 'data', '.media_tmp');
+    }
+    isInlineBase64(val) {
+        return Boolean(val && (val.startsWith('base64://') || /^data:[^;]+;base64,/.test(val)));
+    }
+    spillBase64ToTempFile(rawFile, refId, fallbackExt = 'bin') {
+        if (!rawFile || !this.isInlineBase64(rawFile))
+            return rawFile;
+        if (rawFile.length < this.spillBase64Threshold)
+            return rawFile;
+        let b64 = '';
+        let ext = fallbackExt;
+        if (rawFile.startsWith('base64://')) {
+            b64 = rawFile.slice('base64://'.length);
+        }
+        else {
+            const m = rawFile.match(/^data:[^/;]+\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+            if (m) {
+                ext = m[1].replace(/^mpeg$/i, 'mp3').replace(/^x-wav$/i, 'wav');
+                b64 = m[2];
+            }
+        }
+        if (!b64)
+            return rawFile;
+        try {
+            const tmpDir = this.getMediaTmpDir();
+            fs.mkdirSync(tmpDir, { recursive: true });
+            const safeExt = String(ext || fallbackExt).replace(/[^a-zA-Z0-9]/g, '') || 'bin';
+            const outPath = path.join(tmpDir, `ref_${refId || Date.now()}.${safeExt}`);
+            if (!fs.existsSync(outPath)) {
+                fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+            }
+            return outPath;
+        }
+        catch {
+            return rawFile;
+        }
+    }
+    removeTmpFileIfOwned(filePath) {
+        if (!filePath || typeof filePath !== 'string')
+            return;
+        const normalized = filePath.startsWith('file://') ? filePath.slice(7) : filePath;
+        const tmpRoot = path.resolve(this.getMediaTmpDir());
+        const resolved = path.resolve(normalized);
+        if (resolved.startsWith(tmpRoot + path.sep)) {
+            fs.promises.rm(resolved, { force: true }).catch(() => { });
+        }
+    }
+    cleanupTempMediaDir() {
+        const now = Date.now();
+        if (now - this.lastTmpSweepAt < 10 * 60 * 1000)
+            return;
+        this.lastTmpSweepAt = now;
+        try {
+            const tmpDir = this.getMediaTmpDir();
+            if (!fs.existsSync(tmpDir))
+                return;
+            const entries = fs.readdirSync(tmpDir);
+            const files = [];
+            let totalSize = 0;
+            for (const name of entries) {
+                const fullPath = path.join(tmpDir, name);
+                try {
+                    const st = fs.statSync(fullPath);
+                    if (!st.isFile())
+                        continue;
+                    if (now - st.mtimeMs > this.ttlMs) {
+                        fs.rmSync(fullPath, { force: true });
+                        continue;
+                    }
+                    totalSize += st.size;
+                    files.push({ fullPath, mtimeMs: st.mtimeMs, size: st.size });
+                }
+                catch { }
+            }
+            if (totalSize > this.maxTmpDirBytes) {
+                files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+                const target = Math.floor(this.maxTmpDirBytes * 0.75);
+                for (const f of files) {
+                    if (totalSize <= target)
+                        break;
+                    try {
+                        fs.rmSync(f.fullPath, { force: true });
+                        totalSize -= f.size;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
     }
     /**
      * 锁定特定 ref，阻止因 TTL 或容量清理被淘汰（字在图在，与会话流水生命周期同生共死）
@@ -107,14 +203,17 @@ class MediaRefStore {
         this.cleanup();
         const id = this.generateShortId();
         const ref = `voice_${id}`;
+        const spilledFile = this.spillBase64ToTempFile(data.file, ref, 'amr');
         const record = {
             ...data,
+            file: spilledFile,
             id,
             ref,
             type: 'voice',
             createdAt: Date.now(),
         };
         this.store.set(ref, record);
+        this.enforceCacheByteBudget(ref);
         return ref;
     }
     saveForward(data) {
@@ -156,34 +255,41 @@ class MediaRefStore {
             };
         }
         this.store.set(ref, record);
+        this.enforceCacheByteBudget(ref);
         return ref;
     }
     saveVideo(data) {
         this.cleanup();
         const id = this.generateShortId();
         const ref = `vid_${id}`;
+        const spilledFile = this.spillBase64ToTempFile(data.file, ref, data.ext || 'mp4');
         const record = {
             ...data,
+            file: spilledFile,
             id,
             ref,
             type: 'video',
             createdAt: Date.now(),
         };
         this.store.set(ref, record);
+        this.enforceCacheByteBudget(ref);
         return ref;
     }
     saveFile(data) {
         this.cleanup();
         const id = this.generateShortId();
         const ref = `file_${id}`;
+        const spilledFile = this.spillBase64ToTempFile(data.file, ref, data.ext || 'bin');
         const record = {
             ...data,
+            file: spilledFile,
             id,
             ref,
             type: 'file',
             createdAt: Date.now(),
         };
         this.store.set(ref, record);
+        this.enforceCacheByteBudget(ref);
         return ref;
     }
     /**
@@ -516,31 +622,38 @@ class MediaRefStore {
         return { base64, mimeType };
     }
     /**
-     * 限制内存中缓存的 base64 总字节数，超限时优先回收最老条目的 base64（保留 url/file 元数据，
-     * 需要时可按需重新拉取，保证“字在图在”且防止 RSS 无限增长）。
-     * 对于无 url/file 来源的纯内存 Buffer 图片，跳过清理以免丢失数据。
+     * 限制内存中缓存的 base64 总字节数（覆盖图片、视频、语音、文件全类型）：
+     * 1) 优先回收可重新拉取图片的 base64/rawBase64；
+     * 2) 若仍超限，把大体积内联 base64:// 媒体落盘到 data/.media_tmp 释放 V8 堆内存；
+     * 3) 极端情况下淘汰最老的未锁定条目缓存，防止低内存设备 OOM。
      */
     enforceCacheByteBudget(protectRef) {
         let totalBytes = 0;
         for (const item of this.store.values()) {
-            if (item.type !== 'image')
-                continue;
-            const img = item;
-            if (img.base64)
-                totalBytes += img.base64.length;
-            if (img.rawBase64)
-                totalBytes += img.rawBase64.length;
+            if (item.type === 'image') {
+                const img = item;
+                if (img.base64)
+                    totalBytes += img.base64.length;
+                if (img.rawBase64)
+                    totalBytes += img.rawBase64.length;
+                if (this.isInlineBase64(img.file))
+                    totalBytes += img.file.length;
+            }
+            else if ('file' in item && this.isInlineBase64(item.file)) {
+                totalBytes += item.file.length;
+            }
         }
         if (totalBytes <= this.maxCacheBytes)
             return;
         const targetBytes = Math.floor(this.maxCacheBytes * 0.75);
+        // Pass 1: 释放可重新拉取的图片 base64 缓存
         for (const [key, item] of this.store.entries()) {
             if (totalBytes <= targetBytes)
                 break;
             if (key === protectRef || item.type !== 'image')
                 continue;
             const img = item;
-            const canRefetch = Boolean(img.url || img.file);
+            const canRefetch = Boolean(img.url || (img.file && !this.isInlineBase64(img.file)));
             if (!canRefetch)
                 continue;
             if (img.rawBase64) {
@@ -554,19 +667,70 @@ class MediaRefStore {
                 delete img.mimeType;
             }
         }
+        // Pass 2: 将残留的内联 base64:// file 落盘或释放，防止视频/语音/文件撑爆内存
+        if (totalBytes > targetBytes) {
+            for (const [key, item] of this.store.entries()) {
+                if (totalBytes <= targetBytes)
+                    break;
+                if (key === protectRef)
+                    continue;
+                if ('file' in item && this.isInlineBase64(item.file)) {
+                    const raw = item.file;
+                    const ext = item.ext || (item.type === 'video' ? 'mp4' : item.type === 'voice' ? 'amr' : 'bin');
+                    const spilled = this.spillBase64ToTempFile(raw, item.ref, ext);
+                    if (spilled && spilled !== raw) {
+                        totalBytes -= raw.length;
+                        item.file = spilled;
+                    }
+                    else if (!this.isPinned(key)) {
+                        totalBytes -= raw.length;
+                        delete item.file;
+                    }
+                }
+            }
+        }
+        // Pass 3: 若纯内存 Buffer 图片仍超预算，淘汰最老的未锁定图片缓存
+        if (totalBytes > targetBytes) {
+            for (const [key, item] of this.store.entries()) {
+                if (totalBytes <= targetBytes)
+                    break;
+                if (key === protectRef || item.type !== 'image' || this.isPinned(key))
+                    continue;
+                const img = item;
+                if (img.rawBase64) {
+                    totalBytes -= img.rawBase64.length;
+                    delete img.rawBase64;
+                    delete img.rawMimeType;
+                }
+                if (totalBytes > targetBytes && img.base64) {
+                    totalBytes -= img.base64.length;
+                    delete img.base64;
+                    delete img.mimeType;
+                }
+            }
+        }
     }
     cleanup() {
         const now = Date.now();
-        if (this.store.size > this.maxItems) {
+        const shouldSweepTtl = now - this.lastTtlSweepAt > 60 * 1000;
+        if (this.store.size > this.maxItems || shouldSweepTtl) {
+            if (shouldSweepTtl)
+                this.lastTtlSweepAt = now;
             // Evict oldest or expired, but never evict pinned refs
             for (const [key, item] of this.store.entries()) {
                 if (this.isPinned(key))
                     continue;
-                if (now - item.createdAt > this.ttlMs || this.store.size > this.maxItems * 0.8) {
+                const expired = now - item.createdAt > this.ttlMs;
+                const overCap = this.store.size > this.maxItems * 0.8;
+                if (expired || (this.store.size > this.maxItems && overCap)) {
+                    if ('file' in item) {
+                        this.removeTmpFileIfOwned(item.file);
+                    }
                     this.store.delete(key);
                 }
             }
         }
+        this.cleanupTempMediaDir();
     }
 }
 export const mediaRefStore = new MediaRefStore();

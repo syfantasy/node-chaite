@@ -443,7 +443,7 @@ export class PluginManager {
   }
 
   private async initPluginModule(instance: PluginInstance, entryPath: string, config: Record<string, any>) {
-    this.clearInstanceResources(instance)
+    await this.clearInstanceResources(instance)
 
     let runEntryPath = entryPath
     if (instance.meta.type === 'directory') {
@@ -727,7 +727,7 @@ export class PluginManager {
     if (enabled) {
       await this.initPluginModule(plugin, plugin.meta.entryPath, plugin.meta.config || {})
     } else {
-      this.clearInstanceResources(plugin)
+      await this.clearInstanceResources(plugin)
     }
     return true
   }
@@ -767,7 +767,7 @@ export class PluginManager {
     if (!plugin) return false
 
     console.log(`[PluginManager] Reloading plugin "${id}"...`)
-    this.clearInstanceResources(plugin)
+    await this.clearInstanceResources(plugin)
 
     if (plugin.meta.enabled) {
       // 重新读取磁盘上的最新 config.json 与 schema.json
@@ -803,7 +803,15 @@ export class PluginManager {
       filePath = plugin.meta.entryPath
       pluginDir = path.dirname(filePath)
     } else {
-      pluginDir = path.join(this.scriptsDir, id)
+      const safeId = String(id || '').trim()
+      if (!/^[a-zA-Z0-9_-]+$/.test(safeId)) {
+        throw new Error('Invalid plugin id: only alphanumeric, "_" and "-" are allowed')
+      }
+      const scriptsRoot = path.resolve(this.scriptsDir)
+      pluginDir = path.resolve(scriptsRoot, safeId)
+      if (!pluginDir.startsWith(scriptsRoot + path.sep)) {
+        throw new Error('Invalid plugin id: resolved path escapes scripts directory')
+      }
       if (!fs.existsSync(pluginDir)) {
         fs.mkdirSync(pluginDir, { recursive: true })
       }
@@ -889,7 +897,7 @@ export class PluginManager {
     if (wasOverwritten) {
       // 覆盖前先释放旧实例资源
       const oldPlugin = this.plugins.get(pluginId)
-      if (oldPlugin) this.clearInstanceResources(oldPlugin)
+      if (oldPlugin) await this.clearInstanceResources(oldPlugin)
     }
 
     if (targetType === 'single-file' && !isZip) {
@@ -942,8 +950,9 @@ export class PluginManager {
 
       // 安全防范 Zip Slip
       const safeRelPath = path.normalize(normalizedPath).replace(/^(\.\.(\/|\\|$))+/, '')
-      const fullDestPath = path.join(destDir, safeRelPath)
-      if (!fullDestPath.startsWith(path.resolve(destDir))) continue
+      const resolvedDest = path.resolve(destDir)
+      const fullDestPath = path.resolve(resolvedDest, safeRelPath)
+      if (fullDestPath !== resolvedDest && !fullDestPath.startsWith(resolvedDest + path.sep)) continue
 
       if (fileEntry.dir) {
         if (!fs.existsSync(fullDestPath)) {
@@ -980,7 +989,7 @@ export class PluginManager {
     console.log(`[PluginManager] Deleting plugin "${id}", keepConfig = ${keepConfig}`)
 
     // 1. 释放运行时资源（定时器、事件总线、指令等）
-    this.clearInstanceResources(plugin)
+    await this.clearInstanceResources(plugin)
 
     // 2. 移除内存映射
     this.plugins.delete(id)

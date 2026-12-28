@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { AppConfig, getConfig } from './config.js'
 
 export interface CheckResult {
@@ -19,6 +21,46 @@ export interface TimedBanItem {
 }
 
 const timedBans = new Map<string, TimedBanItem>()
+const TIMED_BANS_FILE = () => path.join(process.env.CHAITE_DATA_DIR || path.join(process.cwd(), 'data'), 'timed_bans.json')
+
+function loadTimedBansFromDisk(): void {
+  try {
+    const filePath = TIMED_BANS_FILE()
+    if (!fs.existsSync(filePath)) return
+    const raw = fs.readFileSync(filePath, 'utf-8')
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    const now = Date.now()
+    for (const item of parsed) {
+      if (item && typeof item.targetId === 'number' && (item.type === 'user' || item.type === 'group') && typeof item.expireAt === 'number' && item.expireAt > now) {
+        timedBans.set(`${item.type}_${item.targetId}`, item)
+      }
+    }
+  } catch {}
+}
+
+function saveTimedBansToDisk(): void {
+  try {
+    const now = Date.now()
+    const active: TimedBanItem[] = []
+    for (const [k, item] of timedBans.entries()) {
+      if (item.expireAt > now) {
+        active.push(item)
+      } else {
+        timedBans.delete(k)
+      }
+    }
+    const filePath = TIMED_BANS_FILE()
+    fs.mkdirSync(path.dirname(filePath), { recursive: true })
+    if (active.length === 0) {
+      if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true })
+      return
+    }
+    fs.writeFileSync(filePath, JSON.stringify(active, null, 2), 'utf-8')
+  } catch {}
+}
+
+loadTimedBansFromDisk()
 
 /**
  * 解析时长字符串 (如 "10m", "2h", "30s", "1d") 为毫秒数
@@ -59,11 +101,13 @@ export function banTarget(
   const key = `${type}_${targetId}`
   if (!durationMs || durationMs <= 0) {
     timedBans.delete(key)
+    saveTimedBansToDisk()
     return { isPermanent: true }
   }
 
   const expireAt = Date.now() + durationMs
   timedBans.set(key, { targetId, type, expireAt, reason })
+  saveTimedBansToDisk()
   return { isPermanent: false, expireAt }
 }
 
@@ -72,7 +116,9 @@ export function banTarget(
  */
 export function unbanTarget(targetId: number, type: 'user' | 'group'): void {
   const key = `${type}_${targetId}`
-  timedBans.delete(key)
+  if (timedBans.delete(key)) {
+    saveTimedBansToDisk()
+  }
 }
 
 /**
@@ -96,6 +142,7 @@ export function isTargetBanned(targetId: number | string, type: 'user' | 'group'
       return true
     } else {
       timedBans.delete(key) // 过期自动解黑
+      saveTimedBansToDisk()
     }
   }
 

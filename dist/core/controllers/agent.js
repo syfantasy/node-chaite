@@ -158,6 +158,15 @@ router.post('/skills', (req, res) => {
             return null;
         }
         const safeName = name.trim().replace(/\s+/g, '-');
+        if (!safeName ||
+            safeName === '.' ||
+            safeName === '..' ||
+            /[\/\\]/.test(safeName) ||
+            safeName.includes('..') ||
+            safeName.includes('\0')) {
+            res.status(400).json(ChaiteResponse.fail(null, 'Invalid skill name: path separators or ".." are not allowed'));
+            return null;
+        }
         const existing = registry.getSkillByName(safeName);
         if (existing) {
             if (readonlyGuard(res, safeName, existing.frontmatter))
@@ -170,7 +179,12 @@ router.post('/skills', (req, res) => {
         const tools = typeof allowedTools === 'string' ? parseToolList(allowedTools) : allowedTools;
         const skillKeywords = typeof keywords === 'string' ? parseToolList(keywords) : keywords;
         const selectedMcpTools = typeof mcpTools === 'string' ? parseToolList(mcpTools) : mcpTools;
-        const skillDir = path.join(registry.getSkillsDir(), safeName);
+        const skillsRoot = path.resolve(registry.getSkillsDir());
+        const skillDir = path.resolve(skillsRoot, safeName);
+        if (!skillDir.startsWith(skillsRoot + path.sep)) {
+            res.status(400).json(ChaiteResponse.fail(null, 'Invalid skill name: resolved path escapes skills directory'));
+            return null;
+        }
         await fs.promises.mkdir(skillDir, { recursive: true });
         await fs.promises.writeFile(path.join(skillDir, 'SKILL.md'), buildSkillFrontmatter({ name: safeName, description, executionMode, allowedTools: tools, preset, planningModel, keywords: skillKeywords, mcpServer, mcpTools: selectedMcpTools }), 'utf-8');
         await fs.promises.writeFile(path.join(skillDir, 'system-prompt.md'), systemPrompt, 'utf-8');

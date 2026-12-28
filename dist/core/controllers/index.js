@@ -22,7 +22,36 @@ import { __dirname } from '../__dirname.js';
 export function createApp(configure, options = {}) {
     const app = express();
     app.use(express.json());
-    app.use(cors());
+    const extraCorsOrigins = new Set((process.env.CHAITE_CORS_ORIGINS || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean));
+    app.use((req, res, next) => {
+        const reqHost = req.headers.host || '';
+        return cors({
+            origin: (origin, callback) => {
+                // 无 Origin（同源请求 / curl / 本地 Bridge / 服务端调用）直接放行
+                if (!origin)
+                    return callback(null, true);
+                if (extraCorsOrigins.has('*') || extraCorsOrigins.has(origin)) {
+                    return callback(null, true);
+                }
+                try {
+                    const parsed = new URL(origin);
+                    // 同 Host 或本机回环开发服务器放行，拦截任意公网恶意网页跨站访问局域网面板
+                    if ((reqHost && parsed.host === reqHost) ||
+                        parsed.hostname === 'localhost' ||
+                        parsed.hostname === '127.0.0.1' ||
+                        parsed.hostname === '::1' ||
+                        parsed.hostname === '[::1]') {
+                        return callback(null, true);
+                    }
+                }
+                catch { }
+                return callback(null, false);
+            },
+        })(req, res, next);
+    });
     app.use('/api/system', SystemRouter);
     app.use('/api/channels', authenticateToken, ChannelsRouter);
     app.use('/api/tools', authenticateToken, ToolsRouter);

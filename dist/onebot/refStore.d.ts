@@ -59,7 +59,16 @@ declare class MediaRefStore {
     private pinnedRefs;
     private maxItems;
     private maxCacheBytes;
+    private maxTmpDirBytes;
+    private spillBase64Threshold;
     private ttlMs;
+    private lastTtlSweepAt;
+    private lastTmpSweepAt;
+    private getMediaTmpDir;
+    private isInlineBase64;
+    private spillBase64ToTempFile;
+    private removeTmpFileIfOwned;
+    private cleanupTempMediaDir;
     /**
      * 锁定特定 ref，阻止因 TTL 或容量清理被淘汰（字在图在，与会话流水生命周期同生共死）
      */
@@ -107,9 +116,10 @@ declare class MediaRefStore {
         mimeType: string;
     } | null>;
     /**
-     * 限制内存中缓存的 base64 总字节数，超限时优先回收最老条目的 base64（保留 url/file 元数据，
-     * 需要时可按需重新拉取，保证“字在图在”且防止 RSS 无限增长）。
-     * 对于无 url/file 来源的纯内存 Buffer 图片，跳过清理以免丢失数据。
+     * 限制内存中缓存的 base64 总字节数（覆盖图片、视频、语音、文件全类型）：
+     * 1) 优先回收可重新拉取图片的 base64/rawBase64；
+     * 2) 若仍超限，把大体积内联 base64:// 媒体落盘到 data/.media_tmp 释放 V8 堆内存；
+     * 3) 极端情况下淘汰最老的未锁定条目缓存，防止低内存设备 OOM。
      */
     private enforceCacheByteBudget;
     private cleanup;
