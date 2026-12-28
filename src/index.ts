@@ -47,6 +47,9 @@ async function bootstrapOnce() {
     () =>
       new Promise<void>((resolve) => {
         try {
+          groupHistoryBuffer.flushSync()
+        } catch {}
+        try {
           server.close(() => resolve())
         } catch {
           resolve()
@@ -148,6 +151,9 @@ async function bootstrapOnce() {
     clearTimeout(maintenanceTimer)
     clearInterval(maintenanceInterval)
     clearInterval(memoryCheckTimer)
+    try {
+      groupHistoryBuffer.flushSync()
+    } catch {}
     server.close()
     process.exit(0)
   }
@@ -1293,6 +1299,7 @@ export async function handleMessage(
           `- 会话场景: QQ 群聊 (群号: ${event.groupId})`,
           `- 当前时间: ${cstTimeStr}`,
           `- 你的身份: QQ ${botUin || '未知'}`,
+          `- 当前激活预设: ${preset?.name || '默认预设'}`,
           `- 管理员/主人: QQ ${mastersStr}`,
           `- 当前发言者: ${senderStr}`,
           `- 触发方式: ${triggerWay}`,
@@ -1311,13 +1318,14 @@ export async function handleMessage(
           || (presetGroupCtxSetting === 'use_system' && config.llm?.enableGroupContext !== false)
 
         if (shouldInjectGroupContext) {
+          const pAny = preset as any
           const groupContextResult = await groupHistoryBuffer.buildContext(
             event.groupId,
             {
-              minMessages: config.groupContext?.minMessages ?? 20,
-              minTokens: config.groupContext?.minTokens ?? 2000,
-              maxMessages: config.groupContext?.maxMessages ?? 100,
-              maxTokens: config.groupContext?.maxTokens ?? 10000,
+              minMessages: Number(pAny?.groupContextMinMessages) || config.groupContext?.minMessages || 20,
+              minTokens: Number(pAny?.groupContextMinTokens) || config.groupContext?.minTokens || 2000,
+              maxMessages: Number(pAny?.groupContextMaxMessages) || config.groupContext?.maxMessages || 100,
+              maxTokens: Number(pAny?.groupContextMaxTokens) || config.groupContext?.maxTokens || 10000,
               enableRichCards: config.groupContext?.enableRichCards ?? true,
               enableForwardParse: config.groupContext?.enableForwardParse ?? true,
               maxForwardMessages: config.groupContext?.maxForwardMessages ?? 15,
@@ -1468,6 +1476,7 @@ export async function handleMessage(
             protocolLines.push('请遵守以下核心理解规范：')
             protocolLines.push(`- [时空基准准则]：当前所处年份为 ${pMap.year} 年。下方 <chat_environment> 中标注的「当前时间」是物理世界的唯一绝对事实基准（Ground Truth），优先级绝对高于任何预训练截断知识。严禁在搜索关键词（如 web_search）或时间推理中误用过时的训练截断年份（如 2023、2024）；凡涉及“今年/近期/最新/当下”等，基准年份均锁定为 ${pMap.year} 年；凡涉及“今天/明天/昨天/几点/刚刚”等，必须严格以此时间作为锚点进行相对计算。`)
             protocolLines.push('- [引用与回复识别规范]：发言行首若带有「(回复 #N @某人)」表示直接回复上方流水中序号为 #N 的发言，请结合该序号语境理解；若带有「(引用历史 @某人: "...")」表示引用了超出近期流水窗口的历史消息，括号内为其文本摘要或多媒体附件（如 [图片 ref:...]、[文件: ...] 等）。')
+            protocolLines.push('- [多预设同号隔离规范]：本框架支持在同一个机器人 QQ 号下通过不同触发关键词激活不同的角色预设。<group_messages> 流水中标注为 [机器人] 的历史发言，可能由其他角色预设在之前的轮次生成，其口吻、自称或性格未必与你当前激活的预设一致。请仅将其视为群聊历史语境，严禁模仿或沿用其他预设的口癖与风格，始终严格以你当前 System Prompt 设定及下方 <chat_environment> 中「当前激活预设」的身份回应。')
             protocolLines.push('请严格保持你预设的角色人设与口吻，结合群聊上下文与环境中的触发方式做出真实群友般的自然回应。')
 
             contextParts.push({

@@ -118,6 +118,17 @@ export declare function parseForwardNodeToText(node: any, meta?: {
 export declare class GroupHistoryBuffer {
     private buffers;
     private hardCapacity;
+    private persistDir;
+    private dirtyGroups;
+    private persistTimer;
+    private persistDebounceMs;
+    private persistMaxAgeMs;
+    constructor();
+    private getGroupFilePath;
+    private loadFromDisk;
+    private schedulePersist;
+    private flushDirtyToDisk;
+    flushSync(): void;
     private memberMetaCache;
     getCachedMemberMeta(groupId: string | number, userId: string | number): {
         card?: string;

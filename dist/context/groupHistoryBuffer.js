@@ -1,7 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { estimateTokens } from './tokenEstimator.js';
 import { parseJsonCard, parseXmlCard } from './cardParser.js';
 import { mediaRefStore } from '../onebot/refStore.js';
-import { getConfig } from '../config.js';
+import { getConfig, resolveRootDataDir } from '../config.js';
 export class GroupMessageRefStore {
     constructor() {
         // groupId -> Map<seq, EphemeralGroupMessage>
@@ -359,8 +361,156 @@ export class GroupHistoryBuffer {
         this.buffers = new Map();
         // Keep a maximum buffer depth per group to prevent memory leak
         this.hardCapacity = 300;
+        // Persistence state (per-group JSON files under data/group_history)
+        this.persistDir = path.join(resolveRootDataDir(), 'group_history');
+        this.dirtyGroups = new Set();
+        this.persistTimer = null;
+        this.persistDebounceMs = 1500;
+        this.persistMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
         // groupId:userId -> member metadata (card, nickname, title, level, etc.)
         this.memberMetaCache = new Map();
+        this.loadFromDisk();
+        process.once('beforeExit', () => {
+            this.flushSync();
+        });
+    }
+    getGroupFilePath(groupId) {
+        const safeId = encodeURIComponent(groupId);
+        return path.join(this.persistDir, `${safeId}.json`);
+    }
+    loadFromDisk() {
+        try {
+            if (!fs.existsSync(this.persistDir))
+                return;
+            const files = fs.readdirSync(this.persistDir);
+            const now = Date.now();
+            let loadedGroups = 0;
+            let loadedMessages = 0;
+            for (const file of files) {
+                if (!file.endsWith('.json'))
+                    continue;
+                const filePath = path.join(this.persistDir, file);
+                try {
+                    const stat = fs.statSync(filePath);
+                    if (now - stat.mtimeMs > this.persistMaxAgeMs) {
+                        continue;
+                    }
+                    const raw = fs.readFileSync(filePath, 'utf8');
+                    const parsed = JSON.parse(raw);
+                    const gid = typeof parsed?.groupId === 'string' && parsed.groupId
+                        ? parsed.groupId
+                        : decodeURIComponent(file.slice(0, -5));
+                    const messages = Array.isArray(parsed?.messages) ? parsed.messages : null;
+                    if (!gid || !messages || messages.length === 0)
+                        continue;
+                    const trimmed = messages.length > this.hardCapacity
+                        ? messages.slice(-this.hardCapacity)
+                        : messages;
+                    this.buffers.set(gid, trimmed);
+                    loadedGroups++;
+                    loadedMessages += trimmed.length;
+                }
+                catch (err) {
+                    console.warn(`[GroupHistoryBuffer] Failed to load ${file}:`, err?.message || err);
+                }
+            }
+            if (loadedGroups > 0) {
+                console.log(`[GroupHistoryBuffer] Restored ${loadedMessages} messages across ${loadedGroups} group(s) from disk`);
+            }
+        }
+        catch (err) {
+            console.warn('[GroupHistoryBuffer] Failed to scan persist dir:', err?.message || err);
+        }
+    }
+    schedulePersist(groupId) {
+        this.dirtyGroups.add(groupId);
+        if (this.persistTimer)
+            return;
+        this.persistTimer = setTimeout(() => {
+            this.persistTimer = null;
+            void this.flushDirtyToDisk();
+        }, this.persistDebounceMs);
+        this.persistTimer.unref?.();
+    }
+    async flushDirtyToDisk() {
+        if (this.dirtyGroups.size === 0)
+            return;
+        const targets = Array.from(this.dirtyGroups);
+        this.dirtyGroups.clear();
+        try {
+            await fs.promises.mkdir(this.persistDir, { recursive: true });
+        }
+        catch (err) {
+            console.warn('[GroupHistoryBuffer] Failed to create persist dir:', err?.message || err);
+            return;
+        }
+        for (const gid of targets) {
+            const list = this.buffers.get(gid);
+            const filePath = this.getGroupFilePath(gid);
+            if (!list || list.length === 0) {
+                await fs.promises.rm(filePath, { force: true }).catch(() => { });
+                continue;
+            }
+            const tmpPath = `${filePath}.tmp.${process.pid}`;
+            try {
+                const payload = JSON.stringify({
+                    groupId: gid,
+                    updatedAt: Date.now(),
+                    messages: list,
+                });
+                await fs.promises.writeFile(tmpPath, payload, 'utf8');
+                await fs.promises.rename(tmpPath, filePath);
+            }
+            catch (err) {
+                console.warn(`[GroupHistoryBuffer] Failed to persist group ${gid}:`, err?.message || err);
+                await fs.promises.rm(tmpPath, { force: true }).catch(() => { });
+            }
+        }
+    }
+    flushSync() {
+        if (this.persistTimer) {
+            clearTimeout(this.persistTimer);
+            this.persistTimer = null;
+        }
+        if (this.dirtyGroups.size === 0)
+            return;
+        const targets = Array.from(this.dirtyGroups);
+        this.dirtyGroups.clear();
+        try {
+            fs.mkdirSync(this.persistDir, { recursive: true });
+        }
+        catch (err) {
+            console.warn('[GroupHistoryBuffer] Failed to create persist dir on flushSync:', err?.message || err);
+            return;
+        }
+        for (const gid of targets) {
+            const list = this.buffers.get(gid);
+            const filePath = this.getGroupFilePath(gid);
+            if (!list || list.length === 0) {
+                try {
+                    fs.rmSync(filePath, { force: true });
+                }
+                catch { }
+                continue;
+            }
+            const tmpPath = `${filePath}.tmp.${process.pid}`;
+            try {
+                const payload = JSON.stringify({
+                    groupId: gid,
+                    updatedAt: Date.now(),
+                    messages: list,
+                });
+                fs.writeFileSync(tmpPath, payload, 'utf8');
+                fs.renameSync(tmpPath, filePath);
+            }
+            catch (err) {
+                console.warn(`[GroupHistoryBuffer] Failed to flushSync group ${gid}:`, err?.message || err);
+                try {
+                    fs.rmSync(tmpPath, { force: true });
+                }
+                catch { }
+            }
+        }
     }
     getCachedMemberMeta(groupId, userId) {
         const key = `${String(groupId)}:${String(userId)}`;
@@ -750,6 +900,7 @@ export class GroupHistoryBuffer {
                 this.unpinMessageRefs(m);
             }
         }
+        this.schedulePersist(groupId);
     }
     /**
      */
@@ -1376,6 +1527,7 @@ export class GroupHistoryBuffer {
                 last.card = data.name;
             }
             this.pinMessageRefs(last);
+            this.schedulePersist(gid);
             return;
         }
         list.push(buffered);
@@ -1386,6 +1538,7 @@ export class GroupHistoryBuffer {
                 this.unpinMessageRefs(m);
             }
         }
+        this.schedulePersist(gid);
     }
     /**
      * 统一拦截并登记 Bot 经由适配器发出的群聊媒体消息（语音/视频/文件/图片），
@@ -1563,6 +1716,7 @@ export class GroupHistoryBuffer {
                 this.unpinMessageRefs(m);
             }
         }
+        this.schedulePersist(gid);
         return msgId;
     }
     /**
@@ -1634,6 +1788,11 @@ export class GroupHistoryBuffer {
             }
         }
         this.buffers.delete(gid);
+        this.dirtyGroups.delete(gid);
+        try {
+            fs.rmSync(this.getGroupFilePath(gid), { force: true });
+        }
+        catch { }
         groupMessageRefStore.clear(groupId);
     }
     /**
@@ -1646,6 +1805,21 @@ export class GroupHistoryBuffer {
             }
         }
         this.buffers.clear();
+        this.dirtyGroups.clear();
+        if (this.persistTimer) {
+            clearTimeout(this.persistTimer);
+            this.persistTimer = null;
+        }
+        try {
+            if (fs.existsSync(this.persistDir)) {
+                for (const file of fs.readdirSync(this.persistDir)) {
+                    if (file.endsWith('.json')) {
+                        fs.rmSync(path.join(this.persistDir, file), { force: true });
+                    }
+                }
+            }
+        }
+        catch { }
         groupMessageRefStore.clearAll();
     }
 }
