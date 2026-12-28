@@ -688,8 +688,12 @@ export default function setup(ctx) {
       <p>为此，框架已将 <code>groupHistoryBuffer</code> 正式挂载至全局 <code>globalThis.groupHistoryBuffer</code>，并支持从 <code>'chaite'</code> 中直接解构导出。工具在自主发图、发语音/视频、发卡片或发提示时，可遵循以下机制与规范：</p>
       <ul>
         <li>
-          <strong>框架层出站媒体自动登记（推荐，零样板代码）：</strong>
-          通过 OneBot 适配器调用 <code>send_msg</code> / <code>send_group_msg</code> 发送 <code>record</code>、<code>video</code>、<code>file</code>、<code>image</code> 消息段成功后，框架会自动调用 <code>groupHistoryBuffer.recordBotOutboundMedia(groupId, { botUin, messageId, segments })</code>，统一写入 <code>mediaRefStore</code>（含 <code>http(s)://</code>、<code>file://</code> 与 <code>base64://</code> / <code>data:...;base64,...</code>）并向群聊流水追加占位符（如 <code>[语音 ref:voice_xxxx]</code>）且自动 <code>pin</code> 锁定。普通发歌、TTS、发视频工具无需手动补记即可被后续轮次或其它预设识别。
+          <strong>框架层出站媒体自动登记与 <code>_recordedRefs</code> 透传（推荐，零样板代码）：</strong>
+          通过 OneBot 适配器调用 <code>send_msg</code> / <code>send_group_msg</code> 发送 <code>record</code>、<code>video</code>、<code>file</code>、<code>image</code> 消息段成功后，框架会自动调用 <code>groupHistoryBuffer.recordBotOutboundMedia(groupId, { botUin, messageId, segments })</code>，统一写入 <code>mediaRefStore</code>（含 <code>http(s)://</code>、<code>file://</code> 与 <code>base64://</code> / <code>data:...;base64,...</code>）并向群聊流水追加占位符（如 <code>[语音 ref:voice_xxxx]</code>）且自动 <code>pin</code> 锁定；同时会将生成的 ref 列表挂到入参对象的 <code>payload._recordedRefs</code>（如 <code>['vid_xxxx']</code>）。发视频/发语音工具如需把 <code>ref</code> 直接返回给模型供 <code>ask_about_media</code> 立即读取，只需复用同一个 <code>payload</code> 对象并在发送后读取 <code>payload._recordedRefs</code>，无需重复调用 <code>saveVideo</code>。
+        </li>
+        <li>
+          <strong>大体积媒体内存保护与重启过期边界：</strong>
+          传入 <code>saveVideo</code> / <code>saveVoice</code> / <code>saveFile</code> 的超过 <code>256 KB</code> 内联 <code>base64://</code> 载荷会自动落盘到 <code>data/.media_tmp/</code>（上限 <code>128 MB</code>、12 小时 TTL 自动回收），所有媒体类型共享 <code>48 MB</code> 内存缓存上限；进程重启后 <code>mediaRefStore</code> 为空，磁盘恢复的群聊历史中旧 <code>ref</code> 会自动替换为 <code>已过期</code>，开发识图/读视频工具时应对 <code>resolveMedia()</code> 返回 <code>null</code> 做好友好提示。
         </li>
         <li>
           <strong>发送图片自定义回流（自动去重）：</strong>

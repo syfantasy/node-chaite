@@ -242,7 +242,9 @@ if (img) {
    - 默认不追加引用回复，只有在具体预设中显式勾选 `quoteReply: true` 时才引用群友消息。
 3. **全局对象暴露与回流规范**:
    - 启动时挂载 `globalThis.mediaRefStore`、`globalThis.groupHistoryBuffer` 和 `globalThis.onebotClient`，方便任意脚本与工具直接访问。
-   - **出站媒体自动登记 (`recordBotOutboundMedia`)**：OneBot 适配器在 `send_msg` / `send_group_msg` 发送成功后会自动调用 `groupHistoryBuffer.recordBotOutboundMedia()`，将出站消息中的 `record`、`video`、`file`、`image` 段统一写入 `mediaRefStore` 并追加占位符（如 `[语音 ref:voice_xxx]`）到群聊流水（同时 `pin` 锁定生命周期）；`mediaRefStore.resolveMedia()` 亦原生支持 `base64://` 与 `data:...;base64,...` 临时落盘解析。
+   - **出站媒体自动登记与 `ref` 透传 (`recordBotOutboundMedia` / `payload._recordedRefs`)**：OneBot 适配器在 `send_msg` / `send_group_msg` 发送成功后会自动调用 `groupHistoryBuffer.recordBotOutboundMedia()`，将出站消息中的 `record`、`video`、`file`、`image` 段统一写入 `mediaRefStore` 并追加占位符（如 `[语音 ref:voice_xxx]`）到群聊流水（同时 `pin` 锁定生命周期），同时将生成的 ref 数组回写到请求对象的 `payload._recordedRefs`（如 `['vid_xxxx']`），工具可直接读取并原样返回给大模型，避免重复写入两份 ref。
+   - **`mediaRefStore` 内存与生命周期边界**：通过 `saveVideo` / `saveVoice` / `saveFile` 写入的 `> 256 KB` 内联 `base64://` 或 `data:...;base64,...` 载荷会自动落盘到 `data/.media_tmp/`（上限 128 MB、12 小时 TTL 自动清理），所有类型均受 48 MB 内存预算约束；进程重启后 `mediaRefStore` 会重置，持久化群聊历史中的旧 ref 会自动标记为 `已过期`，读取媒体的工具应对 `null`/过期 ref 做好兜底。
+   - **全局封禁管理 (`globalThis.banManager`) 与插件异步清理**：工具可直接通过 `globalThis.banManager` 操作临时拉黑（持久化至 `data/timed_bans.json`，跨重启保留未过期条目）；插件通过 `ctx.onDestroy(async () => ...)` 注册的异步清理函数会在热重载/卸载重新初始化前被 `await` 完成，避免定时器或事件监听器残留。
    - 工具若需自定义 `ref` 名称、合并转发卡片摘要或状态提示，仍可显式调用 `groupHistoryBuffer.recordBotMessage`（2 秒内纯图片占位符会自动就地去重替换，不会产生重复记录）。
 
 ---
