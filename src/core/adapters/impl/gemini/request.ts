@@ -16,6 +16,7 @@ export function geminiApiVersion(baseUrl: string, builtinTools = false): string 
 export function buildGeminiThinking(model: string, options: SendMessageOption): ThinkingConfig | undefined {
   const match = /gemini-(\d+)(?:[.-](\d+))?/i.exec(model)
   const major = Number(match?.[1] || 0)
+  const isNextGenNamed = /gemini-(?:helium|hydrogen|neon|argon|krypton|xenon)/i.test(model)
 
   // 1. 提取显式指定的 includeThoughts
   const explicitIncludeThoughts = options.geminiIncludeThoughts ?? (options as any).includeThoughts
@@ -25,7 +26,7 @@ export function buildGeminiThinking(model: string, options: SendMessageOption): 
 
   // 2. 提取 ThinkingLevel（优先专有 geminiThinkingLevel，其次通用 reasoningEffort）
   let level = options.geminiThinkingLevel || (options.enableReasoning ? options.reasoningEffort : undefined)
-  if (!level && major >= 4 && (options.enableReasoning || explicitIncludeThoughts !== undefined)) {
+  if (!level && (major >= 4 || isNextGenNamed) && (options.enableReasoning || explicitIncludeThoughts !== undefined)) {
     level = 'medium'
   }
 

@@ -51,7 +51,7 @@ export declare class SendMessageOption implements Serializable, DeSerializable<S
        */
     customOptions?: Record<string, any>;
     enableReasoning?: boolean;
-    reasoningEffort?: 'high' | 'medium' | 'low' | 'minimal';
+    reasoningEffort?: 'xhigh' | 'high' | 'medium' | 'low' | 'minimal';
     reasoningBudgetTokens?: number;
     /** Override auto-detection for renamed Claude models on API gateways. */
     claudeThinkingMode?: 'auto' | 'adaptive' | 'enabled' | 'disabled' | 'between_tools';
@@ -61,7 +61,7 @@ export declare class SendMessageOption implements Serializable, DeSerializable<S
     openaiThinkingBudgetTokens?: number;
     openaiMaxTokenField?: 'max_tokens' | 'max_completion_tokens';
     deepseekReasoningEffort?: 'none' | 'low' | 'high' | 'max';
-    geminiThinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+    geminiThinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
     geminiIncludeThoughts?: boolean;
     includeThoughts?: boolean;
     toolChoice?: ToolChoice;

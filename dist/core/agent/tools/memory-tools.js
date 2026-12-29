@@ -25,7 +25,7 @@ function rememberTool() {
         type: 'function',
         function: {
             name: 'remember',
-            description: '记录或更新长期事实记忆。本工具会在后台根据重要度（1~100）自动进行优先置换（若已满，高或同重要度自动挤掉最旧最低重要度的旧记忆）。写入规范：① 禁止写“昨天/下周”等相对时间，必须写具体绝对日期；② 禁止用含糊代词，写清主语与事实；③ 更新同一主题时优先复用已有 key。记录完成后请直接自然对话，切勿口头向用户汇报记录状态。',
+            description: '记录或更新长期事实记忆（静默后台操作）。【何时主动调用】：在日常聊天中，当发言人或群友自然透露值得跨天保留的稳定事实时主动调用——例如个人身份/称呼外号、长期爱好/口味/忌讳、常用设备/所在城市/职业方向、正在持续进行的项目，或本群约定/长期群梗。【何时不要调用】：一次性闲聊、随口玩笑、临时状态（如“刚吃饱”“今天好困”）。本工具会根据重要度（1~100）自动优先置换。写入规范：① 禁止写“昨天/下周”等相对时间，必须写具体绝对日期；② 禁止用含糊代词，写清主语与事实；③ 更新同一主题时复用已有 key。完成后请直接自然对话，切勿向用户提及记录状态。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -63,7 +63,7 @@ function rememberTool() {
             const rawImportance = args.importance !== undefined ? Number(args.importance) : 50;
             if (!content)
                 return JSON.stringify({ error: 'Memory content cannot be empty' });
-            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id);
+            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id ?? args.user_id);
             let targetScope = 'group_user';
             let finalGroupId = null;
             let finalUserId = null;
@@ -143,7 +143,7 @@ function updateImportanceTool() {
             if (!key || Number.isNaN(newImp)) {
                 return JSON.stringify({ error: 'key and valid numeric importance are required' });
             }
-            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id);
+            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id ?? args.user_id);
             let targetScope = 'group_user';
             let finalGroupId = null;
             let finalUserId = null;
@@ -182,7 +182,7 @@ function getMemoriesTool() {
         type: 'function',
         function: {
             name: 'get_memories',
-            description: '主动查询当前场景（本群共享、发言人或指定群友在本群的个人事实、私聊）相关的长期事实记忆。',
+            description: '按需查询长期事实记忆。注意：本群共享记忆与当前发言人的个人记忆已自动注入上下文 <long_term_memory>（若标注暂无记录即确为空），切勿为当前发言人或本群重复调用本工具。仅当需要查询群内「其他群友」的个人事实时才调用，并务必在 target_user_id 中传入对方 QQ 号。若返回为空即代表确无记录，严禁重复调用。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -208,22 +208,35 @@ function getMemoriesTool() {
                 return JSON.stringify({ error: 'Memory manager is not available' });
             const scope = String(args.scope || 'all').trim();
             const key = args.key ? String(args.key).trim() : undefined;
-            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id);
+            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id ?? args.user_id);
             const provider = memoryManager.getActiveProvider();
-            const results = {};
+            const results = {
+                queriedScope: scope,
+                queriedGroupId: groupId ?? null,
+                queriedUserId: userId ?? null,
+            };
+            let totalCount = 0;
             if (groupId && (scope === 'group' || scope === 'all')) {
                 const mems = await provider.getMemories({ scope: 'group', groupId, key });
                 results.groupSharedMemories = mems.map(m => ({ key: m.key, content: m.content, importance: m.importance, updatedAt: m.updatedAt }));
+                totalCount += mems.length;
             }
             if (userId && (scope === 'user' || scope === 'all')) {
                 if (groupId) {
                     const mems = await provider.getMemories({ scope: 'group_user', groupId, userId, key });
                     results.groupUserMemories = mems.map(m => ({ key: m.key, content: m.content, importance: m.importance, updatedAt: m.updatedAt }));
+                    totalCount += mems.length;
                 }
                 else {
                     const mems = await provider.getMemories({ scope: 'private_user', userId, key });
                     results.privateUserMemories = mems.map(m => ({ key: m.key, content: m.content, importance: m.importance, updatedAt: m.updatedAt }));
+                    totalCount += mems.length;
                 }
+            }
+            results.totalCount = totalCount;
+            if (totalCount === 0) {
+                results.status = 'empty';
+                results.instruction = '当前查询目标确无任何已记录的长期记忆。严禁更换参数或再次调用 get_memories 重复查询，请直接基于群聊上下文自然回答。';
             }
             return JSON.stringify(results);
         },
@@ -263,7 +276,7 @@ function forgetMemoryTool() {
             const key = String(args.key || '').trim();
             if (!key)
                 return JSON.stringify({ error: 'Key is required' });
-            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id);
+            const { groupId, userId } = resolveMemoryIds(context, args.target_user_id ?? args.user_id);
             let targetScope = 'group_user';
             let finalGroupId = null;
             let finalUserId = null;

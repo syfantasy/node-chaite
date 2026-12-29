@@ -85,6 +85,7 @@ const responseModalitiesOptions = [
 ]
 
 const reasoningEffortOptions = [
+  { label: '极高 (xhigh)', value: 'xhigh' },
   { label: '高', value: 'high' },
   { label: '中', value: 'medium' },
   { label: '低', value: 'low' },
@@ -103,6 +104,7 @@ const geminiThinkingLevelOptions = [
   { label: 'LOW (低)', value: 'low' },
   { label: 'MEDIUM (中)', value: 'medium' },
   { label: 'HIGH (高)', value: 'high' },
+  { label: 'XHIGH (极高)', value: 'xhigh' },
 ]
 
 const claudeThinkingModeOptions = [

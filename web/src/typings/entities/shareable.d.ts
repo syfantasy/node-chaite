@@ -174,7 +174,7 @@ namespace Shareable {
     customOptions?: Record<string, any>
 
     enableReasoning?: boolean
-    reasoningEffort?: 'high' | 'medium' | 'low'
+    reasoningEffort?: 'xhigh' | 'high' | 'medium' | 'low' | 'minimal'
     reasoningBudgetTokens?: number
     claudeThinkingMode?: 'auto' | 'adaptive' | 'enabled' | 'disabled' | 'between_tools'
     claudeEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -182,7 +182,7 @@ namespace Shareable {
     openaiThinkingBudgetTokens?: number
     openaiMaxTokenField?: 'max_tokens' | 'max_completion_tokens'
     deepseekReasoningEffort?: 'none' | 'low' | 'high' | 'max'
-    geminiThinkingLevel?: 'minimal' | 'low' | 'medium' | 'high'
+    geminiThinkingLevel?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
     geminiIncludeThoughts?: boolean
 
     toolChoice?: ToolChoice

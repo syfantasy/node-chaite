@@ -105,7 +105,10 @@ export class DefaultMemoryProvider implements MemoryProvider {
     }
 
     if (lines.length === 0) {
-      return undefined
+      const emptyHint = gid
+        ? '（当前群聊与当前发言人暂无已记录的长期记忆）'
+        : '（当前私聊用户暂无已记录的长期记忆）'
+      return `<long_term_memory>\n${emptyHint}\n</long_term_memory>`
     }
 
     return `<long_term_memory>\n${lines.join('\n')}\n</long_term_memory>`
