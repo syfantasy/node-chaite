@@ -34,6 +34,7 @@ export declare class PluginManager {
     private initPluginModule;
     getAllTools(): any[];
     getPlugins(): PluginMeta[];
+    handlePanelRequest(id: string, req: any, res: any, subPath: string): Promise<void>;
     togglePlugin(id: string, enabled: boolean): Promise<boolean>;
     updatePluginConfig(id: string, newConfig: Record<string, any>): Promise<boolean>;
     reloadPlugin(id: string): Promise<boolean>;

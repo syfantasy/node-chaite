@@ -123,6 +123,30 @@ export default function setup(ctx) {
 }
 `
 
+const sampleCodePanel = `// 注册插件专属内置 Web 面板（自动显示在插件卡片操作栏）
+export default function setup(ctx) {
+  ctx.registerPanel({
+    label: '总结日志',          // 按钮文案（默认 "面板"）
+    title: '记忆总结日志查看器', // 弹窗标题（默认同 label）
+    handler: async (req, res, subPath) => {
+      // 挂载路径：/api/plugins/<pluginId>/panel/*（已自动完成管理员 JWT / Cookie 鉴权）
+      if (subPath === '/api/logs' && req.method === 'GET') {
+        res.json({ ok: true, items: [] })
+        return
+      }
+      res.type('text/html; charset=utf-8').send(\`
+        <!doctype html><meta charset="utf-8">
+        <h3>插件内置面板</h3>
+        <script>
+          fetch('./api/logs', { credentials: 'same-origin' })
+            .then(r => r.json()).then(console.log)
+        <\\/script>
+      \`)
+    },
+  })
+}
+`
+
 const sampleCodeRef = `// 全系列媒体 Ref 提取与按需解析示例
 import { mediaRefStore } from 'chaite' // 或直接读取 globalThis.mediaRefStore
 
@@ -395,6 +419,17 @@ export default function setup(ctx) {
         </div>
         <p style="margin-top: 14px;"><strong>定时调度：</strong></p>
         <p>通过 <code>ctx.cron('0 8 * * *', handler)</code> 注册定时任务，在插件禁用或热重载时系统会自动注销计时器，杜绝内存泄漏。</p>
+      </section>
+
+      <!-- 9. 插件内置 Web 面板 -->
+      <section class="doc-card">
+        <h2>9. 插件内置 Web 面板 (ctx.registerPanel)</h2>
+        <p>
+          插件可通过 <code>ctx.registerPanel</code> 注册专属管理页或日志面板。<strong>仅注册了面板且已启用的插件</strong>会在插件卡片操作栏自动出现对应入口按钮，点击后在内置 <code>iframe</code> 弹窗中打开，支持放大全屏、刷新与新标签页打开；面板内请求相对子路径（如 <code>./api/logs</code>）会自动携带框架签发的同源 HttpOnly Cookie 鉴权。
+        </p>
+        <div class="code-wrapper">
+          <NCode :code="sampleCodePanel" language="javascript" />
+        </div>
       </section>
     </div>
   </div>

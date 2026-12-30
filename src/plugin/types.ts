@@ -15,6 +15,27 @@ export interface PluginConfigField {
   action?: string
 }
 
+export interface PluginPanelMeta {
+  /** 插件卡片操作栏按钮文案（默认 "面板"） */
+  label: string
+  /** 面板弹窗标题（默认与 label 相同） */
+  title?: string
+}
+
+export type PluginPanelHandler = (req: any, res: any, subPath: string) => void | Promise<void>
+
+export interface PluginPanelOptions {
+  /** 插件卡片操作栏按钮文案（如 "总结日志"、"控制台"），默认 "面板" */
+  label?: string
+  /** 弹窗标题（缺省取 label） */
+  title?: string
+  /**
+   * 处理 /api/plugins/:id/panel 与 /api/plugins/:id/panel/* 的 HTTP 请求。
+   * subPath 为相对面板根路径（如 "/"、"/api/logs"），可直接通过 Express 的 req/res 返回 HTML 或 JSON。
+   */
+  handler: PluginPanelHandler
+}
+
 export interface PluginMeta {
   id: string
   name: string
@@ -26,6 +47,7 @@ export interface PluginMeta {
   entryPath: string
   configSchema?: PluginConfigField[]
   config?: Record<string, any>
+  panel?: PluginPanelMeta
 }
 
 export interface PluginStorageClient {
@@ -178,6 +200,8 @@ export interface PluginContext {
     actionName: string,
     handler: (payload?: any) => Promise<{ success: boolean; message?: string; data?: any } | void>
   ) => void
+  /** 注册插件专属内置 Web 面板（挂载在 /api/plugins/:id/panel/*，插件卡片将自动出现对应入口按钮） */
+  registerPanel: (options: PluginPanelOptions) => void
   registerAdapter: (name: string, adapter: any) => void
   registerModelProvider: (name: string, provider: any) => void
   registerMiddleware: (phase: MiddlewarePhase, handler: MiddlewareHandler) => void
@@ -231,6 +255,7 @@ export interface PluginInstance {
   requestHandlers: Array<(e: ChaiteEvent) => Promise<boolean | void>>
   recallHandlers: Array<(e: ChaiteEvent) => Promise<boolean | void>>
   actions: Map<string, (payload?: any) => Promise<any>>
+  panel?: { label: string; title: string; handler: PluginPanelHandler }
   middlewares: Array<{ phase: MiddlewarePhase; handler: MiddlewareHandler }>
   cronJobs: Array<() => void>
   cleanupFns: Array<() => void | Promise<void>>

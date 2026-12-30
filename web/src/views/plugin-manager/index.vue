@@ -27,6 +27,7 @@ import {
 } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { local } from '@/utils'
 import {
   deletePlugin,
   fetchPluginCode,
@@ -53,6 +54,56 @@ const directoryPlugins = computed(() => plugins.value.filter(p => p.type === 'di
 
 // --- 开发文档抽屉 ---
 const docsDrawerVisible = ref(false)
+
+// --- 插件内置 Web 面板弹窗 ---
+const panelModalVisible = ref(false)
+const panelPlugin = ref<PluginMeta | null>(null)
+const panelFullscreen = ref(false)
+const panelIframeKey = ref(0)
+
+const panelUrl = computed(() => {
+  if (!panelPlugin.value) return ''
+  const token = local.get('accessToken') || ''
+  const base = `/api/plugins/${encodeURIComponent(panelPlugin.value.id)}/panel/`
+  return token ? `${base}?token=${encodeURIComponent(String(token))}` : base
+})
+
+const panelModalStyle = computed(() => {
+  if (panelFullscreen.value) {
+    return {
+      width: '100vw',
+      maxWidth: '100vw',
+      height: '100vh',
+      margin: '0',
+      borderRadius: '0',
+      display: 'flex',
+      flexDirection: 'column',
+    }
+  }
+  return {
+    width: '1080px',
+    maxWidth: '94vw',
+    height: '82vh',
+    display: 'flex',
+    flexDirection: 'column',
+  }
+})
+
+function openPluginPanel(plugin: PluginMeta) {
+  panelPlugin.value = plugin
+  panelFullscreen.value = false
+  panelIframeKey.value += 1
+  panelModalVisible.value = true
+}
+
+function refreshPluginPanel() {
+  panelIframeKey.value += 1
+}
+
+function openPanelInNewTab() {
+  if (!panelUrl.value) return
+  window.open(panelUrl.value, '_blank', 'noopener,noreferrer')
+}
 
 // --- 代码编辑器弹窗 ---
 const codeModalVisible = ref(false)
@@ -606,6 +657,15 @@ onMounted(() => {
                   <span class="plugin-id-tag">scripts/{{ plugin.id }}/</span>
                   <NSpace size="small">
                     <NButton
+                      v-if="plugin.enabled && plugin.panel"
+                      size="small"
+                      type="success"
+                      secondary
+                      @click="openPluginPanel(plugin)"
+                    >
+                      {{ plugin.panel.label || '面板' }}
+                    </NButton>
+                    <NButton
                       size="small"
                       :type="hasPluginConfig(plugin) ? 'info' : 'default'"
                       secondary
@@ -667,6 +727,15 @@ onMounted(() => {
                 <NSpace justify="space-between" align="center">
                   <span class="plugin-id-tag">apps/{{ plugin.id }}/</span>
                   <NSpace size="small">
+                    <NButton
+                      v-if="plugin.enabled && plugin.panel"
+                      size="small"
+                      type="success"
+                      secondary
+                      @click="openPluginPanel(plugin)"
+                    >
+                      {{ plugin.panel.label || '面板' }}
+                    </NButton>
                     <NButton
                       size="small"
                       :type="hasPluginConfig(plugin) ? 'info' : 'default'"
@@ -866,6 +935,36 @@ onMounted(() => {
           </NSpace>
         </div>
       </template>
+    </NModal>
+
+    <!-- 插件内置 Web 面板弹窗 -->
+    <NModal
+      v-model:show="panelModalVisible"
+      preset="card"
+      :title="panelPlugin?.panel?.title || panelPlugin?.panel?.label || panelPlugin?.name || '插件面板'"
+      :style="panelModalStyle"
+      :content-style="{ padding: 0, flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }"
+      :header-style="{ padding: '12px 18px' }"
+    >
+      <template #header-extra>
+        <NSpace size="small" style="margin-right: 10px;">
+          <NButton size="tiny" secondary @click="refreshPluginPanel">
+            刷新
+          </NButton>
+          <NButton size="tiny" type="primary" secondary @click="panelFullscreen = !panelFullscreen">
+            {{ panelFullscreen ? '还原窗口' : '放大全屏' }}
+          </NButton>
+          <NButton size="tiny" secondary @click="openPanelInNewTab">
+            新标签页
+          </NButton>
+        </NSpace>
+      </template>
+      <iframe
+        v-if="panelModalVisible && panelUrl"
+        :key="panelIframeKey"
+        :src="panelUrl"
+        class="plugin-panel-iframe"
+      />
     </NModal>
 
     <!-- 删除确认弹窗（带是否保留配置选项） -->
@@ -1203,6 +1302,14 @@ await e.reply({ text: '这是一条独立消息', reply: false })
 .mini-table td {
   padding: 6px 8px;
   border-bottom: 1px solid #eee;
+}
+.plugin-panel-iframe {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  border: none;
+  display: block;
+  background: #fff;
 }
 .mini-table code {
   background: rgba(120, 120, 120, 0.1);

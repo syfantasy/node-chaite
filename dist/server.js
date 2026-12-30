@@ -38,6 +38,54 @@ function authenticateBridgeOrToken(req, res, next) {
     }
     authenticateToken(req, res, next);
 }
+function parseCookieHeader(cookieHeader) {
+    const out = {};
+    if (!cookieHeader)
+        return out;
+    for (const part of cookieHeader.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx <= 0)
+            continue;
+        const key = part.slice(0, idx).trim();
+        const val = part.slice(idx + 1).trim();
+        if (key) {
+            try {
+                out[key] = decodeURIComponent(val);
+            }
+            catch {
+                out[key] = val;
+            }
+        }
+    }
+    return out;
+}
+function authenticatePanelToken(req, res, next) {
+    const authHeader = req.headers?.authorization;
+    const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const queryToken = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
+    const cookies = parseCookieHeader(req.headers?.cookie);
+    const cookieToken = cookies.chaite_panel_token || '';
+    const token = bearerToken || queryToken || cookieToken;
+    if (!token) {
+        res
+            .status(401)
+            .type('text/html; charset=utf-8')
+            .send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:32px;color:#555"><h3>401 Unauthorized</h3><p>未检测到管理员凭证，请从 Chaite 控制台重新打开插件面板。</p></body>');
+        return;
+    }
+    const authKey = Chaite.getInstance().getGlobalConfig()?.getAuthKey();
+    if (!authKey || !FrontEndAuthHandler.validateJWT(authKey, token)) {
+        res
+            .status(401)
+            .type('text/html; charset=utf-8')
+            .send('<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:32px;color:#555"><h3>401 Unauthorized</h3><p>管理员凭证已失效或无效，请刷新 Chaite 控制台后重试。</p></body>');
+        return;
+    }
+    if (queryToken && queryToken === token) {
+        res.setHeader('Set-Cookie', `chaite_panel_token=${encodeURIComponent(token)}; Path=/api/plugins; HttpOnly; SameSite=Lax`);
+    }
+    next();
+}
 const frontendCandidates = [
     path.resolve(cwd, 'web/build'),
     path.resolve(cwd, 'web/dist'),
@@ -217,6 +265,30 @@ export function startWebServer(config) {
         return newCfg;
     });
     const app = createApp((expressApp) => {
+        // 插件内置 Web 面板路由：支持 Authorization Bearer、?token=<jwt>（自动种 HttpOnly Cookie）与 Cookie 鉴权，
+        // 必须在通用 /api/plugins authenticateToken 之前挂载，以兼容 iframe 直接加载与面板内 fetch/静态资源请求。
+        const pluginPanelRouteHandler = async (req, res) => {
+            try {
+                const { id } = req.params;
+                const rawTail = req.params[0];
+                if (req.method === 'GET' && rawTail === undefined && !req.path.endsWith('/')) {
+                    const qIndex = req.originalUrl.indexOf('?');
+                    const qs = qIndex >= 0 ? req.originalUrl.slice(qIndex) : '';
+                    res.redirect(302, `${req.path}/${qs}`);
+                    return;
+                }
+                const subPath = typeof rawTail === 'string' && rawTail.length > 0 ? `/${rawTail}` : '/';
+                await pluginManager.handlePanelRequest(id, req, res, subPath);
+            }
+            catch (err) {
+                console.error('[Server] Plugin panel handler error:', err);
+                if (!res.headersSent) {
+                    res.status(500).type('text/plain; charset=utf-8').send(err?.message || 'Plugin panel error');
+                }
+            }
+        };
+        expressApp.all('/api/plugins/:id/panel', authenticatePanelToken, pluginPanelRouteHandler);
+        expressApp.all('/api/plugins/:id/panel/*', authenticatePanelToken, pluginPanelRouteHandler);
         // 安全边界：所有管理与插件扩展路由统一要求管理员 JWT 鉴权
         expressApp.use('/api/memories', authenticateToken);
         expressApp.use('/api/memory', authenticateToken);

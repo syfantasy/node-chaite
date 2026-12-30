@@ -325,6 +325,7 @@ export class PluginManager {
     instance.requestHandlers = []
     instance.recallHandlers = []
     instance.actions.clear()
+    instance.panel = undefined
     instance.middlewares = []
     for (const key of instance.adapters.keys()) {
       this.adapters.delete(key)
@@ -513,6 +514,14 @@ export class PluginManager {
       },
       registerAction: (actionName, handler) => {
         instance.actions.set(actionName, handler)
+      },
+      registerPanel: (options) => {
+        if (!options || typeof options.handler !== 'function') {
+          throw new Error('registerPanel requires a handler(req, res, subPath) function')
+        }
+        const label = (options.label || '面板').trim() || '面板'
+        const title = (options.title || label).trim() || label
+        instance.panel = { label, title, handler: options.handler }
       },
       registerAdapter: (name, adapter) => {
         instance.adapters.set(name, adapter)
@@ -711,8 +720,27 @@ export class PluginManager {
       return {
         ...p.meta,
         configSchema: [...existingSchema, ...extraCommonFields],
+        panel: p.meta.enabled && p.panel ? { label: p.panel.label, title: p.panel.title } : undefined,
       }
     })
+  }
+
+  async handlePanelRequest(id: string, req: any, res: any, subPath: string): Promise<void> {
+    const plugin = this.plugins.get(id)
+    if (!plugin) {
+      res.status(404).type('text/plain; charset=utf-8').send(`Plugin "${id}" not found`)
+      return
+    }
+    if (!plugin.meta.enabled) {
+      res.status(403).type('text/plain; charset=utf-8').send(`Plugin "${id}" is disabled`)
+      return
+    }
+    if (!plugin.panel || typeof plugin.panel.handler !== 'function') {
+      res.status(404).type('text/plain; charset=utf-8').send(`Plugin "${id}" does not register a web panel`)
+      return
+    }
+    const normalizedSubPath = subPath && subPath.startsWith('/') ? subPath : `/${subPath || ''}`
+    await plugin.panel.handler(req, res, normalizedSubPath)
   }
 
   async togglePlugin(id: string, enabled: boolean): Promise<boolean> {

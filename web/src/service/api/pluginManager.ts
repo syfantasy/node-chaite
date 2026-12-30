@@ -13,6 +13,11 @@ export interface PluginConfigField {
   group?: 'plugin' | 'common'
 }
 
+export interface PluginPanelMeta {
+  label: string
+  title?: string
+}
+
 export interface PluginMeta {
   id: string
   name: string
@@ -24,6 +29,7 @@ export interface PluginMeta {
   entryPath: string
   configSchema?: PluginConfigField[]
   config?: Record<string, any>
+  panel?: PluginPanelMeta
 }
 
 export function fetchPlugins() {

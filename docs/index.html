@@ -458,6 +458,42 @@ export default function setup(ctx) {
       </p>
     </div>
 
+    <div class="card">
+      <h3>插件内置 Web 面板 (<code>ctx.registerPanel</code>)</h3>
+      <p>
+        当插件需要提供自定义管理页、实时日志/原始请求检查器、数据看板等富交互界面时，可通过 <code>ctx.registerPanel</code> 注册专属内置 Web 面板。
+        <strong>仅注册了面板且已启用的插件</strong>会在插件管理卡片的操作栏自动显示入口按钮（未注册则无任何多余按钮）；点击后将在内置弹窗 <code>&lt;iframe&gt;</code> 中加载，支持一键<strong>放大全屏 / 还原窗口</strong>、<strong>刷新</strong>与<strong>新标签页打开</strong>。
+      </p>
+      <pre><code class="language-javascript">export async function setup(ctx) {
+  ctx.registerPanel({
+    label: '总结日志',          // 插件卡片操作栏按钮文案（默认 "面板"）
+    title: '记忆总结日志查看器', // 弹窗标题（默认同 label）
+    handler: async (req, res, subPath) => {
+      // 路由挂载在 /api/plugins/&lt;pluginId&gt;/panel/*，已由框架完成管理员 JWT / Cookie 鉴权
+      // subPath 为相对面板根路径，例如 "/"、"/api/logs"
+      if (subPath === '/api/logs' &amp;&amp; req.method === 'GET') {
+        res.json({ ok: true, items: [] })
+        return
+      }
+      res.type('text/html; charset=utf-8').send(`
+        &lt;!doctype html&gt;&lt;meta charset="utf-8"&gt;
+        &lt;h3&gt;插件内置面板&lt;/h3&gt;
+        &lt;script&gt;
+          // 面板内可使用相对路径直接调用自身子路由（自动携带同源 HttpOnly Cookie 鉴权）
+          fetch('./api/logs', { credentials: 'same-origin' })
+            .then(r =&gt; r.json())
+            .then(console.log)
+        &lt;/script&gt;
+      `)
+    },
+  })
+}</code></pre>
+      <ul>
+        <li><strong>路由与鉴权：</strong> 框架自动挂载 <code>/api/plugins/:id/panel</code> 与 <code>/api/plugins/:id/panel/*</code>，支持 <code>Authorization: Bearer</code>、URL <code>?token=&lt;jwt&gt;</code>（首次访问自动签发 <code>Path=/api/plugins; HttpOnly; SameSite=Lax</code> Cookie）及 Cookie 鉴权；插件内前端只需用相对路径（如 <code>./api/logs</code>）发起 <code>fetch</code> 即可无缝通过鉴权。</li>
+        <li><strong>生命周期：</strong> 插件禁用、重载或卸载时框架会自动清理已注册的面板处理器，禁用状态下访问面板路由将返回 <code>403</code>。</li>
+      </ul>
+    </div>
+
     <!-- 4. AI 赋能与对话流 -->
     <h2 id="ai-capabilities">4. AI 赋能与对话流</h2>
     <p>当预设性格活泼或有特定系统提示词，而插件需要执行提取、严谨计算等确定性任务时，可自由选择预设直通或纯净基元模式：</p>
