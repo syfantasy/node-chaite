@@ -23,7 +23,9 @@ const DEFAULT_SYSTEM_GROUP = {
     id: 'default_local',
     name: '全部工具 (系统默认)',
     description: '自动包含当前系统中加载的所有本地工具',
-    tools: [],
+    toolIds: [],
+    onDemandToolIds: [],
+    isDefault: true,
     createdAt: 0,
     updatedAt: 0,
 };

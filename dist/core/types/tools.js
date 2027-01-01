@@ -32,14 +32,18 @@ export class ToolDTO extends AbstractShareable {
         return new ToolDTO(JSON.parse(str));
     }
 }
+export function normalizeOnDemandIds(ids, deferred) {
+    if (!Array.isArray(ids) || !Array.isArray(deferred))
+        return [];
+    const selected = new Set(deferred);
+    return [...new Set(ids.filter(id => typeof id === 'string' && selected.has(id)))];
+}
 export class ToolsGroupDTO extends AbstractShareable {
     constructor(params) {
         super(params);
         this.modelType = 'settings';
-        // AbstractShareable 只搬它自己认识的字段，这两个是 ToolsGroupDTO 独有的。
-        // 漏掉的话 new ToolsGroupDTO({ toolIds }) 出来的对象 toolIds 永远是 undefined，
-        // 工具组等于形同虚设。
-        this.toolIds = params.toolIds || [];
+        this.toolIds = Array.isArray(params.toolIds) ? params.toolIds : [];
+        this.onDemandToolIds = normalizeOnDemandIds(this.toolIds, params.onDemandToolIds);
         this.isDefault = params.isDefault;
     }
     toFormatedString(_verbose) {

@@ -1,3 +1,4 @@
+import { mountOnDemand } from './onDemand.js';
 import { BaseClientOptions, ChaiteContext, DefaultLogger, MultipleKeyStrategyChoice, } from '../types/index.js';
 import { McpToolProxy } from '../agent/tool-executors/proxy.js';
 import { McpToolExecutor } from '../agent/tool-executors/mcp.js';
@@ -93,10 +94,15 @@ export class AbstractClient {
             post: this.postProcessors,
         };
     }
-    async fullfillTools(toolGroupIds) {
-        let resolvedTools = [];
+    async fullfillTools(toolGroupIds, active = new Set(), readBudget = { calls: 0, chars: 0 }) {
+        const resolvedTools = [];
+        const deferred = [];
+        const event = this.context.getEvent?.();
+        const forwardTool = event && (event.getForwardMsg || event.callAction)
+            ? (await import('../../onebot/readForward.js')).createReadForward(event, readBudget)
+            : undefined;
         const pushUnique = (tool) => {
-            if (tool && !resolvedTools.find(t => t.name === tool.name)) {
+            if (tool && !resolvedTools.find(t => t.function.name === tool.function.name)) {
                 resolvedTools.push(tool);
             }
         };
@@ -163,6 +169,7 @@ export class AbstractClient {
                 }
             }
             catch { }
+            pushUnique(forwardTool);
         }
         for (const toolGroupId of groupIds.filter(id => id !== 'default_local')) {
             const toolGroup = await toolsGroupManager.getInstance(toolGroupId);
@@ -171,7 +178,20 @@ export class AbstractClient {
                 continue;
             }
             const toolIds = toolGroup.toolIds || [];
+            const onDemand = new Set(toolGroup.onDemandToolIds || []);
             for (const toolId of toolIds) {
+                const mount = (tool) => {
+                    if (!tool)
+                        return;
+                    if (onDemand.has(toolId))
+                        deferred.push(tool);
+                    else
+                        pushUnique(tool);
+                };
+                if (toolId === 'builtin:ReadForward') {
+                    mount(forwardTool);
+                    continue;
+                }
                 // 支持在自定义工具组中选取或禁用插件工具
                 if (toolId.startsWith('plugin:')) {
                     const parts = toolId.split(':');
@@ -181,15 +201,15 @@ export class AbstractClient {
                         const gPluginMgr = globalThis.chaitePluginManager;
                         const loaded = gPluginMgr?.plugins?.get(pluginId);
                         const toolC = loaded?.tools?.find((t) => t.name === toolName);
-                        if (toolC) {
-                            pushUnique(toolC);
+                        if (toolC && loaded?.meta?.enabled !== false) {
+                            mount(toolC);
                         }
                     }
                     catch { }
                     continue;
                 }
                 const tool = await toolManager.getInstanceT(toolId);
-                if (!tool) {
+                if (!tool || tool.status === 'disabled') {
                     this.logger.warn(`tool ${toolId} not found`);
                     continue;
                 }
@@ -199,7 +219,7 @@ export class AbstractClient {
                     this.logger.warn(`tool ${toolId} can not be instantiated`);
                     continue;
                 }
-                pushUnique(toolC);
+                mount(toolC);
             }
         }
         // Append MCP / remote tools discovered via toolExecutor.
@@ -346,18 +366,15 @@ export class AbstractClient {
                 }
             }
         }
-        const filterTools = this.context.getOptions()?.allowedToolNames || this.options?.allowedToolNames;
-        if (Array.isArray(filterTools) && filterTools.length > 0) {
-            resolvedTools = resolvedTools.filter(t => {
-                const name = t.function?.name || t.name;
-                return filterTools.includes(name);
-            });
-        }
-        this.tools = resolvedTools;
+        const filterTools = presetOptions?.allowedToolNames || this.options?.allowedToolNames;
+        this.tools = mountOnDemand(resolvedTools, deferred, active, filterTools, presetOptions?.toolChoice);
         this.logger.info(`[fullfillTools] Successfully mounted ${this.tools.length} tools: [${this.tools.map(t => t.name).join(', ')}]`);
         return this.tools;
     }
     sendMessage(message, options) {
+        return this.sendRound(message, options, new Set(), { calls: 0, chars: 0 });
+    }
+    sendRound(message, options, active, readBudget) {
         const debug = this.context.chaite?.getGlobalConfig()?.getDebug();
         options = SendMessageOption.create(options);
         const logicFn = async () => {
@@ -377,7 +394,7 @@ export class AbstractClient {
                 this.logger.debug(`using ${this.preProcessors.length} preProcessors: [${this.preProcessors.map(p => p.name).join(', ')}]`);
                 this.logger.debug(`using ${this.postProcessors.length} postProcessors: [${this.postProcessors.map(p => p.name).join(', ')}]`);
             }
-            await this.fullfillTools(options.toolGroupId);
+            const roundTools = await this.fullfillTools(options.toolGroupId, active, readBudget);
             if (debug) {
                 this.logger.debug(`using ${this.tools.length} tools: [${this.tools.map(t => t.name).join(', ')}]`);
             }
@@ -552,7 +569,7 @@ export class AbstractClient {
                     this.logger.info(`run tool ${fcName} with args ${JSON.stringify(fcArgs)}`);
                     // Unified execution: local Tool.run() for local tools,
                     // McpToolProxy.run() for remote tools — routing is transparent.
-                    const tool = this.tools.find(t => t.function.name === fcName);
+                    const tool = roundTools.find(t => t.function.name === fcName);
                     let toolResult;
                     const _toolCallStart = Date.now();
                     const _toolUserId = (this.context.getEvent?.()?.sender?.user_id ?? this.context.jobId ?? undefined)?.toString();
@@ -719,7 +736,7 @@ export class AbstractClient {
                 // 否则单轮/伪人模式(disableHistoryRead)下会因 histories 为空导致模型请求无消息而报错
                 // prependContext 内置了基于文本特征的幂等防重机制，此处安全保留以确保第二轮递归时仍具备完整的群聊上下文
                 options.disableHistoryRead = false;
-                return await this.sendMessage(undefined, options);
+                return await this.sendRound(undefined, options, active, readBudget);
             }
             if (options.disableHistorySave) {
                 // 由于工具调用逻辑依赖存储，选择在完成后删除会话而不是中途不存储。

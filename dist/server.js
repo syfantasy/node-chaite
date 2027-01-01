@@ -152,7 +152,7 @@ export function startWebServer(config) {
                 maxTokens: cur.groupContext?.maxTokens ?? 10000,
                 enableRichCards: cur.groupContext?.enableRichCards ?? true,
                 enableForwardParse: cur.groupContext?.enableForwardParse ?? true,
-                maxForwardMessages: cur.groupContext?.maxForwardMessages ?? 15,
+                maxForwardMessages: cur.groupContext?.maxForwardMessages ?? 10,
             },
             bym: cur.bym || {},
             logging: cur.logging || { enabled: true, maxRecords: 500 },
@@ -221,7 +221,7 @@ export function startWebServer(config) {
                 maxTokens: Number(newCfg.groupContext.maxTokens) || 10000,
                 enableRichCards: newCfg.groupContext.enableRichCards !== false,
                 enableForwardParse: newCfg.groupContext.enableForwardParse !== false,
-                maxForwardMessages: Number(newCfg.groupContext.maxForwardMessages) || 15,
+                maxForwardMessages: Math.min(50, Math.max(1, Math.floor(Number(newCfg.groupContext.maxForwardMessages) || 10))),
             };
             if (newCfg.groupContext.enable !== undefined) {
                 if (!cur.llm)

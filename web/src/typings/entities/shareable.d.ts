@@ -107,6 +107,7 @@ namespace Shareable {
 
   interface ToolsGroupDTO {
     toolIds: string[]
+    onDemandToolIds?: string[]
     isDefault?: boolean | undefined
   }
   type ToolsGroupModel = ShareableModel & ToolsGroupDTO

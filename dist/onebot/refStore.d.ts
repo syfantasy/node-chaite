@@ -17,6 +17,8 @@ export interface VoiceRefData extends BaseRefData {
 export interface ForwardRefData extends BaseRefData {
     type: 'forward';
     forwardId: string;
+    /** Private conversation owner, independent of the forwarded node's author. */
+    peerId?: string | number;
     summary?: string;
     messagesCount?: number;
     previewMessages?: Array<{

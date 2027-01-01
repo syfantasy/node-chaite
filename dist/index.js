@@ -1251,7 +1251,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         maxTokens: Number(pAny?.groupContextMaxTokens) || config.groupContext?.maxTokens || 10000,
                         enableRichCards: config.groupContext?.enableRichCards ?? true,
                         enableForwardParse: config.groupContext?.enableForwardParse ?? true,
-                        maxForwardMessages: config.groupContext?.maxForwardMessages ?? 15,
+                        maxForwardMessages: config.groupContext?.maxForwardMessages ?? 10,
                         currentSender: {
                             userId: event.userId,
                             nickname: event.sender?.nickname,
@@ -1385,7 +1385,7 @@ export async function handleMessage(event, storageCtx, chatOptions) {
                         protocolLines.push('- [引用与回复识别规范]：发言行首若带有「(回复 #N @某人)」表示直接回复上方流水中序号为 #N 的发言，请结合该序号语境理解；若带有「(引用历史 @某人: "...")」表示引用了超出近期流水窗口的历史消息，括号内为其文本摘要或多媒体附件（如 [图片 ref:...]、[文件: ...] 等）。');
                         protocolLines.push('- [多预设同号隔离规范]：本框架支持在同一个机器人 QQ 号下通过不同触发关键词激活不同的角色预设。<group_messages> 流水中标注为 [机器人] 的历史发言，可能由其他角色预设在之前的轮次生成，其口吻、自称或性格未必与你当前激活的预设一致。请仅将其视为群聊历史语境，严禁模仿或沿用其他预设的口癖与风格，始终严格以你当前 System Prompt 设定及下方 <chat_environment> 中「当前激活预设」的身份回应。');
                         if (isMemoryEnabled) {
-                            protocolLines.push('- [长期记忆维护规范]：本群共享记忆与当前发言人记忆已自动注入下方 <long_term_memory>（若标注暂无记录即确为空，切勿再调用 get_memories 空查；仅查询其他群友个人记忆时才需调用 get_memories 并传入对方 QQ 号，查无记录亦不可重复调用）。日常聊天中，若群友自然透露值得跨天保留的稳定事实（如个人偏好、身份/外号、常用设备/所在城市、长期兴趣/忌讳，或本群约定/长期群梗），请顺手静默调用 remember 记录；切勿记录一次性闲聊或临时琐事，且绝不在回复中提及任何记忆操作。');
+                            protocolLines.push('- [长期记忆维护规范]：优先使用 <long_term_memory> 中与当前话题相关的内容。仅在确需补充信息时，按本轮可用记忆工具的说明和参数检索，不重复查询同一内容。查询其他群友时明确指定目标用户。日常聊天中，若群友自然透露值得跨天保留的稳定事实（如个人偏好、身份/外号、常用设备/所在城市、长期兴趣/忌讳，或本群约定/长期群梗），若有可用的记忆写入工具，请按其说明静默记录；切勿记录一次性闲聊或临时琐事，且绝不在回复中提及任何记忆操作。');
                         }
                         protocolLines.push('请严格保持你预设的角色人设与口吻，结合群聊上下文与环境中的触发方式做出真实群友般的自然回应。');
                         contextParts.push({

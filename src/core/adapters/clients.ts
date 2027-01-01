@@ -1,3 +1,4 @@
+import { mountOnDemand } from './onDemand.js'
 import {
   AssistantMessage,
   AudioContent,
@@ -126,10 +127,15 @@ export class AbstractClient implements IClient {
     }
   }
 
-  async fullfillTools (toolGroupIds?: string[]): Promise<Tool[]> {
-    let resolvedTools: Tool[] = []
+  async fullfillTools (toolGroupIds?: string[], active = new Set<string>(), readBudget = { calls: 0, chars: 0 }): Promise<Tool[]> {
+    const resolvedTools: Tool[] = []
+    const deferred: Tool[] = []
+    const event = this.context.getEvent?.() as any
+    const forwardTool = event && (event.getForwardMsg || event.callAction)
+      ? (await import('../../onebot/readForward.js')).createReadForward(event, readBudget)
+      : undefined
     const pushUnique = (tool?: Tool) => {
-      if (tool && !resolvedTools.find(t => t.name === tool.name)) {
+      if (tool && !resolvedTools.find(t => t.function.name === tool.function.name)) {
         resolvedTools.push(tool)
       }
     }
@@ -189,6 +195,7 @@ export class AbstractClient implements IClient {
           }
         }
       } catch {}
+      pushUnique(forwardTool)
     }
     for (const toolGroupId of groupIds.filter(id => id !== 'default_local')) {
       const toolGroup = await toolsGroupManager.getInstance(toolGroupId)
@@ -197,7 +204,17 @@ export class AbstractClient implements IClient {
         continue
       }
       const toolIds = toolGroup.toolIds || []
+      const onDemand = new Set(toolGroup.onDemandToolIds || [])
       for (const toolId of toolIds) {
+        const mount = (tool?: Tool) => {
+          if (!tool) return
+          if (onDemand.has(toolId)) deferred.push(tool)
+          else pushUnique(tool)
+        }
+        if (toolId === 'builtin:ReadForward') {
+          mount(forwardTool)
+          continue
+        }
         // 支持在自定义工具组中选取或禁用插件工具
         if (toolId.startsWith('plugin:')) {
           const parts = toolId.split(':')
@@ -207,14 +224,14 @@ export class AbstractClient implements IClient {
             const gPluginMgr = (globalThis as any).chaitePluginManager
             const loaded = (gPluginMgr as any)?.plugins?.get(pluginId)
             const toolC = loaded?.tools?.find((t: any) => t.name === toolName)
-            if (toolC) {
-              pushUnique(toolC)
+            if (toolC && loaded?.meta?.enabled !== false) {
+              mount(toolC)
             }
           } catch {}
           continue
         }
         const tool = await toolManager.getInstanceT(toolId)
-        if (!tool) {
+        if (!tool || tool.status === 'disabled') {
           this.logger.warn(`tool ${toolId} not found`)
           continue
         }
@@ -224,7 +241,7 @@ export class AbstractClient implements IClient {
           this.logger.warn(`tool ${toolId} can not be instantiated`)
           continue
         }
-        pushUnique(toolC)
+        mount(toolC)
       }
     }
     // Append MCP / remote tools discovered via toolExecutor.
@@ -369,20 +386,18 @@ export class AbstractClient implements IClient {
       }
     }
 
-    const filterTools = (this.context.getOptions() as any)?.allowedToolNames || (this.options as any)?.allowedToolNames
-    if (Array.isArray(filterTools) && filterTools.length > 0) {
-      resolvedTools = resolvedTools.filter(t => {
-        const name = (t as any).function?.name || t.name
-        return filterTools.includes(name)
-      })
-    }
-
-    this.tools = resolvedTools
+    const filterTools = presetOptions?.allowedToolNames || (this.options as any)?.allowedToolNames
+    this.tools = mountOnDemand(resolvedTools, deferred, active, filterTools, presetOptions?.toolChoice)
     this.logger.info(`[fullfillTools] Successfully mounted ${this.tools.length} tools: [${this.tools.map(t => t.name).join(', ')}]`)
     return this.tools
   }
 
   sendMessage(message: UserMessage | undefined, options: SendMessageOption | Partial<SendMessageOption>): Promise<ModelResponse> {
+    return this.sendRound(message, options, new Set(), { calls: 0, chars: 0 })
+  }
+
+  private sendRound(message: UserMessage | undefined, options: SendMessageOption | Partial<SendMessageOption>,
+    active: Set<string>, readBudget: { calls: number; chars: number }): Promise<ModelResponse> {
     const debug = this.context.chaite?.getGlobalConfig()?.getDebug()
     options = SendMessageOption.create(options)
     const logicFn = async () => {
@@ -402,7 +417,7 @@ export class AbstractClient implements IClient {
         this.logger.debug(`using ${this.preProcessors.length} preProcessors: [${this.preProcessors.map(p => p.name).join(', ')}]`)
         this.logger.debug(`using ${this.postProcessors.length} postProcessors: [${this.postProcessors.map(p => p.name).join(', ')}]`)
       }
-      await this.fullfillTools(options.toolGroupId)
+      const roundTools = await this.fullfillTools(options.toolGroupId, active, readBudget)
       if (debug) {
         this.logger.debug(`using ${this.tools.length} tools: [${this.tools.map(t => t.name).join(', ')}]`)
       }
@@ -572,7 +587,7 @@ export class AbstractClient implements IClient {
 
           // Unified execution: local Tool.run() for local tools,
           // McpToolProxy.run() for remote tools — routing is transparent.
-          const tool = this.tools.find(t => t.function.name === fcName)
+          const tool = roundTools.find(t => t.function.name === fcName)
           let toolResult: string
           const _toolCallStart = Date.now()
           const _toolUserId = (this.context.getEvent?.()?.sender?.user_id ?? this.context.jobId ?? undefined)?.toString()
@@ -738,7 +753,7 @@ export class AbstractClient implements IClient {
         // 否则单轮/伪人模式(disableHistoryRead)下会因 histories 为空导致模型请求无消息而报错
         // prependContext 内置了基于文本特征的幂等防重机制，此处安全保留以确保第二轮递归时仍具备完整的群聊上下文
         options.disableHistoryRead = false
-        return await this.sendMessage(undefined, options)
+        return await this.sendRound(undefined, options, active, readBudget)
       }
 
       if (options.disableHistorySave) {

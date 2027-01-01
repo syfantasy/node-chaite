@@ -90,6 +90,7 @@ export const TOOLS_GROUPS = {
         name: { type: 'text', notNull: true },
         description: { type: 'text' },
         toolIds: { type: 'json', notNull: true },
+        onDemandToolIds: { type: 'json' },
         isDefault: { type: 'bool', default: 0 },
         createdAt: { type: 'text' },
         updatedAt: { type: 'text' },

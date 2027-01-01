@@ -1,6 +1,6 @@
 import { spawnSync } from 'child_process';
 import { mediaRefStore, fetchRawImageBuffer } from './refStore.js';
-import { parseForwardNodeToText, parseCqMessageToSegments } from '../context/groupHistoryBuffer.js';
+import { extractForwardIdFromRaw, resolveForwardMessage, parseCqMessageToSegments } from './forward.js';
 import { getConfig } from '../config.js';
 import { compressImageBuffer } from '../core/utils/imageCompressor.js';
 export function detectSupportedImageMime(buffer) {
@@ -268,71 +268,8 @@ export function extractForwardIdFromSegment(seg) {
         return String(seg.data?.id || seg.id);
     }
     const data = seg.data ?? {};
-    const raw = data.data ?? data.xml ?? data.content ?? seg.content ?? '';
-    if (typeof raw === 'string' && raw) {
-        // 1. XML 中的 m_resid="xxx" 或 resid="xxx"
-        const mResid = raw.match(/(?:m_resid|resid)=["']([^"']+)["']/i);
-        if (mResid && mResid[1])
-            return mResid[1];
-        // 2. JSON 中的 resid / detail_1.resid
-        if (raw.startsWith('{') || raw.startsWith('[')) {
-            try {
-                const obj = JSON.parse(raw);
-                const resid = obj?.meta?.detail_1?.resid || obj?.meta?.detail?.resid || obj?.resid || obj?.extra?.resid;
-                if (resid)
-                    return String(resid);
-            }
-            catch { }
-        }
-    }
-    if (typeof seg === 'object' && seg.resid) {
-        return String(seg.resid);
-    }
-    return null;
-}
-/**
- * 统一解析合并转发消息并存入 mediaRefStore
- */
-async function resolveForwardMessage(forwardId, onebot, meta) {
-    let summary = '合并转发聊天记录';
-    let previewMessages = [];
-    if (forwardId && onebot) {
-        try {
-            const fwdRes = await (typeof onebot.getForwardMsg === 'function'
-                ? onebot.getForwardMsg(forwardId)
-                : onebot.callAction('get_forward_msg', { id: forwardId }));
-            const list = fwdRes?.data?.messages || fwdRes?.messages || fwdRes?.data || (Array.isArray(fwdRes) ? fwdRes : []);
-            if (Array.isArray(list)) {
-                summary = `共 ${list.length} 条记录`;
-                previewMessages = list.slice(0, 15).map((m) => {
-                    const parsed = parseForwardNodeToText(m, {
-                        groupId: meta?.groupId,
-                        messageId: meta?.messageId,
-                    });
-                    return {
-                        senderName: parsed.senderName,
-                        text: parsed.text,
-                    };
-                });
-            }
-        }
-        catch { }
-    }
-    const ref = mediaRefStore.saveForward({
-        forwardId,
-        summary,
-        previewMessages,
-        groupId: meta?.groupId,
-        senderId: undefined,
-        messageId: meta?.messageId,
-    });
-    const previewStr = previewMessages.length > 0
-        ? ` 摘要: ${previewMessages.slice(0, 5).map((p) => `${p.senderName}: ${p.text}`).join('; ')}...`
-        : '';
-    return {
-        text: ` [聊天记录:${summary}${previewStr} ref:${ref}] `,
-        ref,
-    };
+    return extractForwardIdFromRaw(data.data ?? data.xml ?? data.content ?? seg.content ?? data)
+        || (seg.resid ? String(seg.resid) : null);
 }
 /**
  * Convert OneBot message to Chaite UserMessage
@@ -363,7 +300,9 @@ export async function oneBotToUserMessage(event, options = {}) {
             try {
                 const quotedResp = await options.onebot.callAction('get_msg', { message_id: Number(quotedMsgId) });
                 const quotedData = quotedResp?.data;
-                if (quotedData && Array.isArray(quotedData.message)) {
+                if (quotedData && Array.isArray(quotedData.message) &&
+                    (!quotedData.group_id || String(quotedData.group_id) === String(event.group_id)) &&
+                    (!quotedData.message_type || quotedData.message_type === event.message_type)) {
                     const qSenderId = quotedData.sender?.user_id;
                     let quotedText = '';
                     for (const qSeg of quotedData.message) {
@@ -418,9 +357,9 @@ export async function oneBotToUserMessage(event, options = {}) {
                         else if (qSeg.type === 'forward' || extractForwardIdFromSegment(qSeg)) {
                             const forwardId = extractForwardIdFromSegment(qSeg) || qSeg.data?.id || '';
                             const resolved = await resolveForwardMessage(forwardId, options.onebot, {
-                                groupId: event.group_id,
+                                groupId: event.group_id, peerId: event.user_id,
                                 messageId: quotedMsgId,
-                            });
+                            }, event);
                             quotedText += resolved.text;
                         }
                         else if (qSeg.type === 'file') {
@@ -539,18 +478,18 @@ export async function oneBotToUserMessage(event, options = {}) {
         else if (seg.type === 'forward' || extractForwardIdFromSegment(seg)) {
             const forwardId = extractForwardIdFromSegment(seg) || seg.data?.id || '';
             const resolved = await resolveForwardMessage(forwardId, options.onebot, {
-                groupId: event.group_id,
+                groupId: event.group_id, peerId: event.user_id,
                 messageId: event.message_id,
-            });
+            }, event);
             rawText += resolved.text;
         }
         else if (seg.type === 'json' || seg.type === 'xml' || seg.type === 'card' || seg.type === 'share') {
             const fwdId = extractForwardIdFromSegment(seg);
             if (fwdId) {
                 const resolved = await resolveForwardMessage(fwdId, options.onebot, {
-                    groupId: event.group_id,
+                    groupId: event.group_id, peerId: event.user_id,
                     messageId: event.message_id,
-                });
+                }, event);
                 rawText += resolved.text;
             }
             else {
@@ -573,9 +512,9 @@ export async function oneBotToUserMessage(event, options = {}) {
             const fallbackFwdId = extractForwardIdFromSegment({ content: text });
             if (fallbackFwdId) {
                 const resolved = await resolveForwardMessage(fallbackFwdId, options.onebot, {
-                    groupId: event.group_id,
+                    groupId: event.group_id, peerId: event.user_id,
                     messageId: event.message_id,
-                });
+                }, event);
                 rawText += resolved.text;
             }
             else {

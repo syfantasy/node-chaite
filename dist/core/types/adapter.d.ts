@@ -68,6 +68,7 @@ export declare class SendMessageOption implements Serializable, DeSerializable<S
     postProcessorIds?: string[];
     preProcessorIds?: string[];
     toolGroupId?: string[];
+    allowedToolNames?: string[];
     /**
      * 工具装配模式：'basic' 基础常驻全量模式，'skill' 智能技能按需唤醒模式
      */

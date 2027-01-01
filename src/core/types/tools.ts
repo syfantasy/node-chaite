@@ -26,6 +26,8 @@ export interface Property {
 }
 
 export interface Tool {
+    /** Optional summary for the deferred tool directory. */
+    shortDescription?: string
     name: Function['name']
     type: 'function'
     function: Function
@@ -88,22 +90,28 @@ export interface ToolsGroup {
   id: string;
   name: string;
   description: string;
+  onDemandToolIds?: string[];
   toolIds: string[]; // 或者使用实际的工具引用
   isDefault?: boolean;
+}
+
+export function normalizeOnDemandIds(ids: string[], deferred?: string[]): string[] {
+  if (!Array.isArray(ids) || !Array.isArray(deferred)) return []
+  const selected = new Set(deferred)
+  return [...new Set(ids.filter(id => typeof id === 'string' && selected.has(id)))]
 }
 
 export class ToolsGroupDTO extends AbstractShareable<ToolsGroupDTO> implements ToolsGroup {
   constructor(params: Partial<ToolsGroupDTO>) {
     super(params)
     this.modelType = 'settings'
-    // AbstractShareable 只搬它自己认识的字段，这两个是 ToolsGroupDTO 独有的。
-    // 漏掉的话 new ToolsGroupDTO({ toolIds }) 出来的对象 toolIds 永远是 undefined，
-    // 工具组等于形同虚设。
-    this.toolIds = params.toolIds || []
+    this.toolIds = Array.isArray(params.toolIds) ? params.toolIds : []
+    this.onDemandToolIds = normalizeOnDemandIds(this.toolIds, params.onDemandToolIds)
     this.isDefault = params.isDefault
   }
 
   toolIds: string[]
+  onDemandToolIds?: string[]
   isDefault?: boolean | undefined
 
   toFormatedString(_verbose?: boolean): string {
@@ -141,6 +149,7 @@ export abstract class CustomTool implements Tool {
 
   type = 'function' as const
   config?: Record<string, any>
+  shortDescription?: string
   function: Function = {
     name: '',
     description: '',

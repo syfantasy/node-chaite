@@ -285,7 +285,7 @@ function createGroupColumns({
       title: '工具数量',
       key: 'toolCount',
       render(row) {
-        return h('div', {}, row.isDefault ? '-' : (row.toolIds?.length || 0))
+        return h('div', {}, row.isDefault ? '全部常驻' : (row.onDemandToolIds?.length ? row.toolIds.length + ' 个（按需 ' + row.onDemandToolIds.length + '）' : (row.toolIds?.length || 0)))
       },
     },
     {
@@ -359,6 +359,7 @@ const defaultGroup = {
   name: '',
   description: '',
   toolIds: [],
+  onDemandToolIds: [],
   modelType: 'settings',
   embedded: false,
 } as Shareable.ToolsGroupModel

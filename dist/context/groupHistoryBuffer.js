@@ -1,3 +1,5 @@
+import { extractForwardIdFromRaw, parseCqMessageToSegments, resolveForwardMessage } from '../onebot/forward.js';
+export { parseCqMessageToSegments, parseForwardNodeToText } from '../onebot/forward.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { estimateTokens } from './tokenEstimator.js';
@@ -115,254 +117,6 @@ export class GroupMessageRefStore {
     }
 }
 export const groupMessageRefStore = GroupMessageRefStore.getInstance();
-export function parseCqMessageToSegments(content) {
-    const segments = [];
-    const cqRegex = /\[CQ:([a-zA-Z0-9_\-]+)(?:,([^\]]*))?\]/g;
-    let lastIndex = 0;
-    let match;
-    while ((match = cqRegex.exec(content)) !== null) {
-        if (match.index > lastIndex) {
-            const text = content.slice(lastIndex, match.index);
-            if (text)
-                segments.push({ type: 'text', data: { text } });
-        }
-        const type = match[1];
-        const rawParams = match[2] || '';
-        const data = {};
-        if (rawParams) {
-            const parts = rawParams.split(',');
-            for (const p of parts) {
-                const eqIdx = p.indexOf('=');
-                if (eqIdx !== -1) {
-                    const key = p.slice(0, eqIdx).trim();
-                    const val = p.slice(eqIdx + 1).trim();
-                    data[key] = val;
-                }
-            }
-        }
-        segments.push({ type, data });
-        lastIndex = match.index + match[0].length;
-    }
-    if (lastIndex < content.length) {
-        const text = content.slice(lastIndex);
-        if (text)
-            segments.push({ type: 'text', data: { text } });
-    }
-    return segments;
-}
-function extractForwardIdFromRaw(raw) {
-    if (!raw)
-        return null;
-    if (typeof raw === 'string') {
-        const mResid = raw.match(/(?:m_resid|resid)=["']([^"']+)["']/i);
-        if (mResid && mResid[1])
-            return mResid[1];
-        if (raw.startsWith('{') || raw.startsWith('[')) {
-            try {
-                const obj = JSON.parse(raw);
-                const resid = obj?.meta?.detail_1?.resid || obj?.meta?.detail?.resid || obj?.resid || obj?.extra?.resid;
-                if (resid)
-                    return String(resid);
-            }
-            catch { }
-        }
-    }
-    else if (typeof raw === 'object') {
-        const resid = raw?.meta?.detail_1?.resid || raw?.meta?.detail?.resid || raw?.resid || raw?.extra?.resid;
-        if (resid)
-            return String(resid);
-    }
-    return null;
-}
-/**
- * 解析合并转发消息中的单条消息节点，将文本及多媒体（图片、视频、文件、语音、嵌套转发、卡片）提取并生成对应 ref
- */
-export function parseForwardNodeToText(node, meta) {
-    const uid = node.sender?.user_id || node.user_id || node.sender?.uin || node.uin;
-    const rawName = (node.sender?.card || node.sender?.nickname || node.nickname || '').replace(/[\s\u3000]+/g, ' ').trim();
-    let senderName = rawName;
-    if (!senderName) {
-        senderName = uid ? `QQ ${uid}` : '群友';
-    }
-    const rawMsg = node.message ?? node.content ?? node.raw_message ?? '';
-    let segments = [];
-    if (Array.isArray(rawMsg)) {
-        segments = rawMsg;
-    }
-    else if (typeof rawMsg === 'string' && rawMsg.includes('[CQ:')) {
-        segments = parseCqMessageToSegments(rawMsg);
-    }
-    else if (typeof rawMsg === 'string') {
-        segments = [{ type: 'text', data: { text: rawMsg } }];
-    }
-    const parts = [];
-    const imageRefs = [];
-    const mediaRefs = [];
-    for (const seg of segments) {
-        switch (seg.type) {
-            case 'text': {
-                const txt = seg.data?.text || '';
-                if (txt)
-                    parts.push(txt);
-                break;
-            }
-            case 'at': {
-                const qq = String(seg.data?.qq || '');
-                parts.push(`@${qq}`);
-                break;
-            }
-            case 'image': {
-                const url = seg.data?.url || seg.data?.file;
-                const file = seg.data?.file;
-                const ref = mediaRefStore.saveImage({
-                    url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
-                    file: typeof file === 'string' ? file : undefined,
-                    groupId: meta?.groupId,
-                    senderId: uid,
-                    messageId: meta?.messageId,
-                });
-                imageRefs.push(ref);
-                mediaRefs.push(ref);
-                parts.push(`[图片 ref:${ref}]`);
-                break;
-            }
-            case 'video': {
-                const file = seg.data?.file || seg.data?.url || '';
-                const url = seg.data?.url;
-                let name = seg.data?.name || seg.data?.file_name || '';
-                if (!name && typeof file === 'string') {
-                    const rawName = file.split('/').pop()?.split('?')[0] || '';
-                    if (rawName && rawName.includes('.'))
-                        name = rawName;
-                }
-                const extMatch = name ? name.match(/\.([a-zA-Z0-9]+)$/) : (typeof file === 'string' ? file.match(/\.([a-zA-Z0-9]+)$/) : null);
-                const ext = (extMatch ? extMatch[1] : seg.data?.ext || 'mp4').toLowerCase();
-                const displayLabel = name || `视频.${ext}`;
-                const ref = mediaRefStore.saveVideo({
-                    file: typeof file === 'string' ? file : undefined,
-                    url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
-                    name: displayLabel,
-                    ext,
-                    fileSize: Number(seg.data?.file_size || seg.data?.size || 0) || undefined,
-                    groupId: meta?.groupId,
-                    senderId: uid,
-                    messageId: meta?.messageId,
-                });
-                mediaRefs.push(ref);
-                parts.push(`[视频:${displayLabel} ref:${ref}]`);
-                break;
-            }
-            case 'file': {
-                const name = seg.data?.name || seg.data?.file_name || '';
-                const file = seg.data?.file || '';
-                const fileId = seg.data?.file_id || seg.data?.id || '';
-                const url = seg.data?.url;
-                const size = Number(seg.data?.file_size || seg.data?.size || 0) || undefined;
-                const extMatch = name ? name.match(/\.([a-zA-Z0-9]+)$/) : (typeof file === 'string' ? file.match(/\.([a-zA-Z0-9]+)$/) : null);
-                const ext = (extMatch ? extMatch[1] : 'file').toLowerCase();
-                const displayLabel = name || (typeof file === 'string' ? file.split('/').pop()?.split('?')[0] : '') || `文件.${ext}`;
-                const sizeStr = size ? ` (${(size / 1024 / 1024).toFixed(1)}MB)` : '';
-                const ref = mediaRefStore.saveFile({
-                    file: typeof file === 'string' ? file : undefined,
-                    fileId: typeof fileId === 'string' ? fileId : undefined,
-                    url: typeof url === 'string' && url.startsWith('http') ? url : undefined,
-                    name: displayLabel,
-                    ext,
-                    fileSize: size,
-                    groupId: meta?.groupId,
-                    senderId: uid,
-                    messageId: meta?.messageId,
-                });
-                mediaRefs.push(ref);
-                parts.push(`[文件:${displayLabel}${sizeStr} ref:${ref}]`);
-                break;
-            }
-            case 'record': {
-                const duration = Number(seg.data?.duration || seg.data?.seconds || 0);
-                const file = seg.data?.file || seg.data?.url;
-                const ref = mediaRefStore.saveVoice({
-                    file: typeof file === 'string' ? file : undefined,
-                    url: typeof seg.data?.url === 'string' && seg.data.url.startsWith('http') ? seg.data.url : undefined,
-                    duration: duration || undefined,
-                    groupId: meta?.groupId,
-                    senderId: uid,
-                    messageId: meta?.messageId,
-                });
-                mediaRefs.push(ref);
-                const durStr = duration > 0 ? ` ${duration}秒` : '';
-                parts.push(`[语音${durStr} ref:${ref}]`);
-                break;
-            }
-            case 'forward': {
-                const nestedFwdId = seg.data?.id;
-                if (nestedFwdId) {
-                    const ref = mediaRefStore.saveForward({
-                        forwardId: String(nestedFwdId),
-                        groupId: meta?.groupId,
-                        senderId: uid,
-                        messageId: meta?.messageId,
-                    });
-                    mediaRefs.push(ref);
-                    parts.push(`[合并转发 ref:${ref}]`);
-                }
-                else {
-                    parts.push('[合并转发]');
-                }
-                break;
-            }
-            case 'json': {
-                const raw = seg.data?.data;
-                const nestedFwdId = extractForwardIdFromRaw(raw);
-                if (nestedFwdId) {
-                    const ref = mediaRefStore.saveForward({
-                        forwardId: nestedFwdId,
-                        groupId: meta?.groupId,
-                        senderId: uid,
-                        messageId: meta?.messageId,
-                    });
-                    mediaRefs.push(ref);
-                    parts.push(`[合并转发 ref:${ref}]`);
-                }
-                else {
-                    parts.push(parseJsonCard(raw));
-                }
-                break;
-            }
-            case 'xml': {
-                const raw = seg.data?.data;
-                const nestedFwdId = extractForwardIdFromRaw(raw);
-                if (nestedFwdId) {
-                    const ref = mediaRefStore.saveForward({
-                        forwardId: nestedFwdId,
-                        groupId: meta?.groupId,
-                        senderId: uid,
-                        messageId: meta?.messageId,
-                    });
-                    mediaRefs.push(ref);
-                    parts.push(`[合并转发 ref:${ref}]`);
-                }
-                else {
-                    parts.push(parseXmlCard(raw));
-                }
-                break;
-            }
-            case 'face':
-            case 'mface':
-            case 'sface': {
-                parts.push('[表情]');
-                break;
-            }
-            default: {
-                break;
-            }
-        }
-    }
-    let text = parts.join('').replace(/\r\n/g, '\n').trim();
-    if (!text && typeof rawMsg === 'string') {
-        text = rawMsg.trim();
-    }
-    return { senderName, text: text || '[空消息]', imageRefs, mediaRefs };
-}
 /**
  * Format string with double quotes and clean newlines
  */
@@ -736,10 +490,11 @@ export class GroupHistoryBuffer {
             try {
                 const resp = await onebotClient.callAction('get_msg', { message_id: Number(replyMsgId) });
                 const qData = resp?.data;
-                if (qData) {
+                if (qData && (!qData.group_id || String(qData.group_id) === gid) && qData.message_type !== 'private') {
                     const qSender = qData.sender || {};
                     const qAuthor = qSender.card || qSender.nickname || (qSender.user_id ? `QQ ${qSender.user_id}` : '某人');
                     let summary = '';
+                    const forwards = [];
                     const qSegs = Array.isArray(qData.message)
                         ? qData.message
                         : parseCqMessageToSegments(String(qData.raw_message || qData.message || ''));
@@ -824,49 +579,15 @@ export class GroupHistoryBuffer {
                         }
                         else if (s.type === 'forward' || ((s.type === 'json' || s.type === 'xml') && extractForwardIdFromRaw(s.data?.data))) {
                             const fwdId = s.type === 'forward' ? s.data?.id : extractForwardIdFromRaw(s.data?.data);
-                            let fwdSummary = '合并转发';
-                            let msgCount = 0;
-                            const previewMessages = [];
-                            if (fwdId && typeof onebotClient?.callAction === 'function') {
-                                try {
-                                    const fResp = await onebotClient.callAction('get_forward_msg', { id: fwdId });
-                                    const fData = fResp?.data?.messages || fResp?.data;
-                                    if (Array.isArray(fData)) {
-                                        msgCount = fData.length;
-                                        const samples = fData.slice(0, 3).map((node) => {
-                                            const p = parseForwardNodeToText(node, { groupId: gid, messageId: replyMsgId });
-                                            if (p.imageRefs.length > 0)
-                                                newImageRefs.push(...p.imageRefs);
-                                            if (p.mediaRefs.length > 0)
-                                                newExtraRefs.push(...p.mediaRefs);
-                                            previewMessages.push({ senderName: p.senderName, text: p.text });
-                                            return `${p.senderName}: ${p.text.slice(0, 30)}`;
-                                        });
-                                        fwdSummary = `合并转发(${fData.length}条: ${samples.join('; ')})`;
-                                    }
-                                }
-                                catch { }
-                            }
-                            if (fwdId) {
-                                const fwdRef = mediaRefStore.saveForward({
-                                    forwardId: String(fwdId),
-                                    messagesCount: msgCount,
-                                    summary: fwdSummary,
-                                    previewMessages,
-                                    groupId: gid,
-                                    senderId: qSender.user_id,
-                                    messageId: replyMsgId,
-                                });
-                                newExtraRefs.push(fwdRef);
-                                summary += ` [${fwdSummary} ref:${fwdRef}] `;
-                            }
-                            else {
-                                summary += ` [${fwdSummary}] `;
-                            }
+                            const fwd = await resolveForwardMessage(fwdId, onebotClient, {
+                                groupId: gid, messageId: replyMsgId, senderId: qSender.user_id,
+                            });
+                            newExtraRefs.push(...fwd.refs);
+                            forwards.push(fwd.text);
                         }
                     }
                     summary = summary.replace(/\r\n|\r|\n/g, ' ').trim();
-                    summary = this.truncateSummaryPreservingRefs(summary, 70);
+                    summary = this.truncateSummaryPreservingRefs(summary, 70) + forwards.join('');
                     return {
                         prefix: `(引用历史 @${qAuthor}: ${summary || '[消息]'})`,
                         newImageRefs,
@@ -914,7 +635,7 @@ export class GroupHistoryBuffer {
             minute: '2-digit',
             hour12: false,
         }).format(date);
-        const tokens = estimateTokens(messageText);
+        const tokens = estimateTokens(messageText) + (quotedPrefix?.includes('ref:fwd_') ? estimateTokens(quotedPrefix) : 0);
         const sender = event.sender || {};
         const uidStr = String(event.user_id || sender.user_id || 'unknown');
         const rawMsgId = event.message_id ?? event.real_id;
@@ -996,55 +717,11 @@ export class GroupHistoryBuffer {
         const extraRefs = [];
         let replyMsgId = undefined;
         const handleForwardSegment = async (forwardId) => {
-            let preview = '';
-            let msgCount = 0;
-            const previewMessages = [];
-            if (forwardId && onebotClient && typeof onebotClient.callAction === 'function') {
-                try {
-                    const resp = await onebotClient.callAction('get_forward_msg', { id: forwardId });
-                    const fwdData = resp?.data?.messages || resp?.data;
-                    if (Array.isArray(fwdData)) {
-                        msgCount = fwdData.length;
-                        const sampleNodes = fwdData.slice(0, 10);
-                        const sampleStrs = [];
-                        for (const node of sampleNodes) {
-                            const parsed = parseForwardNodeToText(node, {
-                                groupId: event.group_id,
-                                messageId: event.message_id,
-                            });
-                            if (parsed.imageRefs.length > 0) {
-                                imageRefs.push(...parsed.imageRefs);
-                            }
-                            if (parsed.mediaRefs.length > 0) {
-                                extraRefs.push(...parsed.mediaRefs);
-                            }
-                            previewMessages.push({
-                                senderName: parsed.senderName,
-                                text: parsed.text,
-                            });
-                            const shortText = parsed.text.length > 50 ? parsed.text.slice(0, 50) + '...' : parsed.text;
-                            sampleStrs.push(`${parsed.senderName}: ${shortText}`);
-                        }
-                        preview = sampleStrs.slice(0, 3).join('; ');
-                    }
-                }
-                catch {
-                    // Ignore failure to fetch forward details
-                }
-            }
-            const ref = mediaRefStore.saveForward({
-                forwardId: String(forwardId),
-                messagesCount: msgCount,
-                summary: preview,
-                previewMessages,
-                groupId: event.group_id,
-                senderId: event.user_id,
-                messageId: event.message_id,
-            });
-            extraRefs.push(ref);
-            const countStr = msgCount > 0 ? ` (共 ${msgCount} 条)` : '';
-            const prevStr = preview ? ` 概要: ${preview}` : '';
-            parts.push(`[合并转发${countStr}${prevStr} ref:${ref}]`);
+            const fwd = await resolveForwardMessage(forwardId, onebotClient, {
+                groupId: event.group_id, senderId: event.user_id, messageId: event.message_id,
+            }, event);
+            extraRefs.push(...fwd.refs);
+            parts.push(fwd.text);
         };
         for (const seg of segments) {
             switch (seg.type) {
@@ -1160,7 +837,7 @@ export class GroupHistoryBuffer {
                     break;
                 }
                 case 'forward': {
-                    const forwardId = seg.data?.id;
+                    const forwardId = seg.data?.id || seg.id;
                     await handleForwardSegment(forwardId);
                     break;
                 }

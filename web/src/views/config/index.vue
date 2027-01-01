@@ -174,7 +174,7 @@ const config = reactive({
     maxTokens: 10000,
     enableRichCards: true,
     enableForwardParse: true,
-    maxForwardMessages: 15,
+    maxForwardMessages: 10,
   },
   management: {
     blackGroups: [],
@@ -518,7 +518,7 @@ async function getConfig(): Promise<CustomConfig> {
     minTokens: Number(rawGc.minTokens) || config.groupContext.minTokens || 2000,
     maxMessages: Number(rawGc.maxMessages) || config.groupContext.maxMessages || 100,
     maxTokens: Number(rawGc.maxTokens) || config.groupContext.maxTokens || 10000,
-    maxForwardMessages: Number(rawGc.maxForwardMessages) || config.groupContext.maxForwardMessages || 15,
+    maxForwardMessages: Number(rawGc.maxForwardMessages) || config.groupContext.maxForwardMessages || 10,
     enable: rawGc.enable !== undefined ? Boolean(rawGc.enable) : config.groupContext.enable,
     enableRichCards: rawGc.enableRichCards !== undefined ? Boolean(rawGc.enableRichCards) : config.groupContext.enableRichCards,
     enableForwardParse: rawGc.enableForwardParse !== undefined ? Boolean(rawGc.enableForwardParse) : config.groupContext.enableForwardParse,
@@ -844,16 +844,16 @@ onMounted(async () => {
                       </template>
                     </NFormItemGridItem>
 
-                    <NFormItemGridItem span="24 s:24 m:12" label="转发最多采样条数" path="maxForwardMessages">
+                    <NFormItemGridItem span="24 s:24 m:12" label="转发预览条数" path="maxForwardMessages">
                       <NInputNumber
                         v-model:value="config.groupContext.maxForwardMessages"
                         :min="1"
                         :max="50"
                         style="width: 100%"
-                        placeholder="默认 15 条"
+                        placeholder="默认 10 条"
                       />
                       <template #feedback>
-                        <span class="form-hint">单个合并转发最多采样的消息条数</span>
+                        <span class="form-hint">每份转发最多预览 1～50 条，共 1500 字符。长文可用 ReadForward 分页读取。</span>
                       </template>
                     </NFormItemGridItem>
 

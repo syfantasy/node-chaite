@@ -9,8 +9,12 @@ export declare class AbstractClient implements IClient {
         pre: PreProcessor[];
         post: PostProcessor[];
     }>;
-    fullfillTools(toolGroupIds?: string[]): Promise<Tool[]>;
+    fullfillTools(toolGroupIds?: string[], active?: Set<string>, readBudget?: {
+        calls: number;
+        chars: number;
+    }): Promise<Tool[]>;
     sendMessage(message: UserMessage | undefined, options: SendMessageOption | Partial<SendMessageOption>): Promise<ModelResponse>;
+    private sendRound;
     protected shouldPersistHistory(message?: HistoryMessage): boolean;
     private getUsageLogContext;
     protected isEffectivelyEmptyMessage(message?: IMessage): boolean;

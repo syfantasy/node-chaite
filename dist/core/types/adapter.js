@@ -26,6 +26,7 @@ export class SendMessageOption {
         this.preProcessorIds = option.preProcessorIds;
         this.postProcessorIds = option.postProcessorIds;
         this.toolGroupId = option.toolGroupId;
+        this.allowedToolNames = option.allowedToolNames;
         this.mcpServerIds = option.mcpServerIds;
         this.toolMountMode = option.toolMountMode;
         this.enabledSkills = option.enabledSkills;
@@ -84,6 +85,7 @@ export class SendMessageOption {
             preProcessorIds: this.preProcessorIds,
             postProcessorIds: this.postProcessorIds,
             toolGroupId: this.toolGroupId,
+            allowedToolNames: this.allowedToolNames,
             mcpServerIds: this.mcpServerIds,
             toolMountMode: this.toolMountMode,
             enabledSkills: this.enabledSkills,

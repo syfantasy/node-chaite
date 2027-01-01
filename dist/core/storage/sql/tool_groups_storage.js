@@ -1,4 +1,4 @@
-import { ToolsGroupDTO } from '../../types/tools.js';
+import { ToolsGroupDTO, normalizeOnDemandIds } from '../../types/tools.js';
 import { SqlKvStorage, parseJson } from '../sql_storage.js';
 import { stampTimestamps } from './shareable.js';
 import { TOOLS_GROUPS } from './tables.js';
@@ -15,6 +15,7 @@ const spec = {
             name: name || '',
             description: description || '',
             toolIds: JSON.stringify(toolIds || []),
+            onDemandToolIds: JSON.stringify(normalizeOnDemandIds(toolIds, group.onDemandToolIds)),
             isDefault: isDefault ? 1 : 0,
             createdAt: createdAt || '',
             updatedAt: updatedAt || '',
@@ -28,6 +29,7 @@ const spec = {
             name: record.name,
             description: record.description,
             toolIds: parseJson(record.toolIds, []),
+            onDemandToolIds: parseJson(record.onDemandToolIds, []),
             isDefault: Boolean(record.isDefault),
             createdAt: record.createdAt,
             updatedAt: record.updatedAt,

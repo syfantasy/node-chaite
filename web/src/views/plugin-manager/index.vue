@@ -47,7 +47,7 @@ const router = useRouter()
 const message = useMessage()
 const loading = ref(false)
 const plugins = ref<PluginMeta[]>([])
-const activeTab = ref<'single-file' | 'directory'>('single-file')
+const activeTab = ref<'single-file' | 'directory'>('directory')
 
 const singleFilePlugins = computed(() => plugins.value.filter(p => p.type === 'single-file'))
 const directoryPlugins = computed(() => plugins.value.filter(p => p.type === 'directory'))
@@ -627,78 +627,7 @@ onMounted(() => {
     </header>
 
     <NTabs v-model:value="activeTab" type="line" animated size="large">
-      <!-- Tab 1: 单文件 JS 插件 -->
-      <NTabPane name="single-file" :tab="`单文件 JS 插件 (${singleFilePlugins.length})`">
-        <div v-if="singleFilePlugins.length === 0 && !loading" class="empty-box">
-          <NEmpty description="暂无单文件插件，点击右上角新建或导入一个吧" />
-        </div>
-        <NGrid v-else :x-gap="16" :y-gap="16" cols="1 s:2 m:2 l:3" responsive="screen">
-          <NGridItem v-for="plugin in singleFilePlugins" :key="plugin.id">
-            <NCard class="plugin-card" :title="plugin.name">
-              <template #header-extra>
-                <NSpace align="center" size="small">
-                  <NTag size="small" :type="plugin.enabled ? 'success' : 'default'">
-                    {{ plugin.enabled ? '已启用' : '已禁用' }}
-                  </NTag>
-                  <NSwitch :value="plugin.enabled" @update:value="(val) => handleToggle(plugin, val)" />
-                </NSpace>
-              </template>
-
-              <div class="plugin-meta-row">
-                <NTag size="small" type="info">单文件 JS</NTag>
-                <span v-if="plugin.version" class="plugin-version">v{{ plugin.version }}</span>
-                <span v-if="plugin.author" class="plugin-author">by {{ plugin.author }}</span>
-              </div>
-
-              <p class="plugin-desc">{{ plugin.description || '轻量单文件脚本，存放在独立目录并支持专属配置' }}</p>
-
-              <template #action>
-                <NSpace justify="space-between" align="center">
-                  <span class="plugin-id-tag">scripts/{{ plugin.id }}/</span>
-                  <NSpace size="small">
-                    <NButton
-                      v-if="plugin.enabled && plugin.panel"
-                      size="small"
-                      type="success"
-                      secondary
-                      @click="openPluginPanel(plugin)"
-                    >
-                      {{ plugin.panel.label || '面板' }}
-                    </NButton>
-                    <NButton
-                      size="small"
-                      :type="hasPluginConfig(plugin) ? 'info' : 'default'"
-                      secondary
-                      @click="openConfigModal(plugin)"
-                    >
-                      {{ hasPluginConfig(plugin) ? '配置' : '免配置' }}
-                    </NButton>
-                    <NButton size="small" type="primary" secondary @click="openCodeEditor(plugin)">
-                      代码
-                    </NButton>
-                    <NButton size="small" secondary @click="openExportModal(plugin)">
-                      导出
-                    </NButton>
-                    <NButton
-                      size="small"
-                      :type="plugin.enabled ? 'warning' : 'success'"
-                      secondary
-                      @click="handleToggle(plugin, !plugin.enabled)"
-                    >
-                      {{ plugin.enabled ? '禁用' : '启用' }}
-                    </NButton>
-                    <NButton size="small" type="error" secondary @click="openDeleteModal(plugin)">
-                      删除
-                    </NButton>
-                  </NSpace>
-                </NSpace>
-              </template>
-            </NCard>
-          </NGridItem>
-        </NGrid>
-      </NTabPane>
-
-      <!-- Tab 2: 目录工程包插件 -->
+      <!-- Tab 1: 目录工程包插件 -->
       <NTabPane name="directory" :tab="`目录工程包插件 (${directoryPlugins.length})`">
         <div v-if="directoryPlugins.length === 0 && !loading" class="empty-box">
           <NEmpty description="暂无目录工程包插件（位于 plugins/apps/<目录名>/）" />
@@ -749,6 +678,77 @@ onMounted(() => {
                     </NButton>
                     <NButton size="small" secondary @click="handleReload(plugin)">
                       重载
+                    </NButton>
+                    <NButton
+                      size="small"
+                      :type="plugin.enabled ? 'warning' : 'success'"
+                      secondary
+                      @click="handleToggle(plugin, !plugin.enabled)"
+                    >
+                      {{ plugin.enabled ? '禁用' : '启用' }}
+                    </NButton>
+                    <NButton size="small" type="error" secondary @click="openDeleteModal(plugin)">
+                      删除
+                    </NButton>
+                  </NSpace>
+                </NSpace>
+              </template>
+            </NCard>
+          </NGridItem>
+        </NGrid>
+      </NTabPane>
+
+      <!-- Tab 2: 单文件 JS 插件 -->
+      <NTabPane name="single-file" :tab="`单文件 JS 插件 (${singleFilePlugins.length})`">
+        <div v-if="singleFilePlugins.length === 0 && !loading" class="empty-box">
+          <NEmpty description="暂无单文件插件，点击右上角新建或导入一个吧" />
+        </div>
+        <NGrid v-else :x-gap="16" :y-gap="16" cols="1 s:2 m:2 l:3" responsive="screen">
+          <NGridItem v-for="plugin in singleFilePlugins" :key="plugin.id">
+            <NCard class="plugin-card" :title="plugin.name">
+              <template #header-extra>
+                <NSpace align="center" size="small">
+                  <NTag size="small" :type="plugin.enabled ? 'success' : 'default'">
+                    {{ plugin.enabled ? '已启用' : '已禁用' }}
+                  </NTag>
+                  <NSwitch :value="plugin.enabled" @update:value="(val) => handleToggle(plugin, val)" />
+                </NSpace>
+              </template>
+
+              <div class="plugin-meta-row">
+                <NTag size="small" type="info">单文件 JS</NTag>
+                <span v-if="plugin.version" class="plugin-version">v{{ plugin.version }}</span>
+                <span v-if="plugin.author" class="plugin-author">by {{ plugin.author }}</span>
+              </div>
+
+              <p class="plugin-desc">{{ plugin.description || '轻量单文件脚本，存放在独立目录并支持专属配置' }}</p>
+
+              <template #action>
+                <NSpace justify="space-between" align="center">
+                  <span class="plugin-id-tag">scripts/{{ plugin.id }}/</span>
+                  <NSpace size="small">
+                    <NButton
+                      v-if="plugin.enabled && plugin.panel"
+                      size="small"
+                      type="success"
+                      secondary
+                      @click="openPluginPanel(plugin)"
+                    >
+                      {{ plugin.panel.label || '面板' }}
+                    </NButton>
+                    <NButton
+                      size="small"
+                      :type="hasPluginConfig(plugin) ? 'info' : 'default'"
+                      secondary
+                      @click="openConfigModal(plugin)"
+                    >
+                      {{ hasPluginConfig(plugin) ? '配置' : '免配置' }}
+                    </NButton>
+                    <NButton size="small" type="primary" secondary @click="openCodeEditor(plugin)">
+                      代码
+                    </NButton>
+                    <NButton size="small" secondary @click="openExportModal(plugin)">
+                      导出
                     </NButton>
                     <NButton
                       size="small"

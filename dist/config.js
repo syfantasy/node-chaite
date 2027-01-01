@@ -112,7 +112,7 @@ const DEFAULT_CONFIG = {
         maxTokens: 10000,
         enableRichCards: true,
         enableForwardParse: true,
-        maxForwardMessages: 15,
+        maxForwardMessages: 10,
     },
     logging: {
         enabled: true,

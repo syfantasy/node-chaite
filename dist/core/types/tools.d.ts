@@ -21,6 +21,8 @@ export interface Property {
     required?: string[];
 }
 export interface Tool {
+    /** Optional summary for the deferred tool directory. */
+    shortDescription?: string;
     name: Function['name'];
     type: 'function';
     function: Function;
@@ -42,12 +44,15 @@ export interface ToolsGroup {
     id: string;
     name: string;
     description: string;
+    onDemandToolIds?: string[];
     toolIds: string[];
     isDefault?: boolean;
 }
+export declare function normalizeOnDemandIds(ids: string[], deferred?: string[]): string[];
 export declare class ToolsGroupDTO extends AbstractShareable<ToolsGroupDTO> implements ToolsGroup {
     constructor(params: Partial<ToolsGroupDTO>);
     toolIds: string[];
+    onDemandToolIds?: string[];
     isDefault?: boolean | undefined;
     toFormatedString(_verbose?: boolean): string;
 }
@@ -58,6 +63,7 @@ export declare abstract class CustomTool implements Tool {
     constructor();
     type: "function";
     config?: Record<string, any>;
+    shortDescription?: string;
     function: Function;
     run(_args: Record<string, ArgumentValue | Record<string, ArgumentValue>>, _context?: ChaiteContext): Promise<string>;
     name: Function['name'];
