@@ -835,11 +835,13 @@ await ctx.storage.delete('user_level_' + e.userId)</code></pre>
     </div>
 
     <div class="card">
-      <h3>Tool 工具注入与定时任务</h3>
+      <h3>Tool 工具注入、按需加载与定时任务</h3>
       <pre><code class="language-javascript">export default function setup(ctx) {
   // 1. 注册 Function Calling 工具给预设模型使用
   ctx.registerTool({
     name: 'query_inventory',
+    // 可选：工具在自定义工具组中被勾选为「按需加载」时，展示在 activate_tools 目录中的一句话简介（缺省回退到 description）
+    shortDescription: '查询物品当前库存数量',
     description: '查询某样物品的当前库存数量',
     parameters: {
       type: 'object',
@@ -857,6 +859,12 @@ await ctx.storage.delete('user_level_' + e.userId)</code></pre>
     ctx.logger.info('早上 8:00 定时广播触发！')
   })
 }</code></pre>
+      <p>
+        <strong>工具组按需加载（<code>onDemandToolIds</code> / <code>activate_tools</code>）</strong>：自定义工具组支持将低频或 Schema 较长的本地/插件/内置工具勾选为按需加载。首轮仅暴露轻量的 <code>activate_tools</code> 目录（使用工具实例的 <code>shortDescription</code>），模型激活后于下一轮追加完整函数定义，且激活状态仅在当前回复周期内有效（同名常驻工具优先）。
+      </p>
+      <p>
+        <strong>内置合并转发读取工具（<code>builtin:ReadForward</code>）</strong>：合并转发预览默认最多展示 <code>maxForwardMessages = 10</code> 条（总计 1500 字符）并附带 <code>fwd_</code> 引用；系统默认组自动挂载、自定义组可按需勾选 <code>builtin:ReadForward</code>，支持按 <code>ref / start / limit / keyword / offset</code> 分页或搜索读取原文（单次回复限 4 次、共 12000 字符，严格校验同群/同私聊 <code>peerId</code> 隔离）。
+      </p>
     </div>
 
     <div class="card">
